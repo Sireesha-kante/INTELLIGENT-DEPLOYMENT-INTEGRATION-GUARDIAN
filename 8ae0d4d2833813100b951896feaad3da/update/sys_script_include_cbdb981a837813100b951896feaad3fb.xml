@@ -1,0 +1,1087 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>package_private</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGDependencyGraph</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGDependencyGraph</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGDependencyGraph = Class.create();
+
+/*
+ * IDGDependencyGraph
+ *
+ * CONTRACT
+ *   analyze(rootRecords) -> {
+ *     success,        // false on analyzer errors OR truncated === true
+ *     nodes[],        // {key, identity, identity_status, table, sys_id, depth,
+ *                     //  discovery_method, required, confidence, expanded,
+ *                     //  recommendation, evidence[]}
+ *     edges[],        // {from, to, method, required, confidence, reason,
+ *                     //  source_table, source_sys_id}
+ *     manualReview[],   // AGGREGATED groups: {status, discovery_method, table,
+ *                       //  sys_id, reason, count, affected_record_count,
+ *                       //  affected_records[], occurrences[]}. A finding with a
+ *                       //  concrete table+sys_id is always its own group, so no
+ *                       //  real dependency is ever merged away; only
+ *                       //  pattern-level findings collapse.
+ *     manualReviewTotal, // raw occurrence count before aggregation
+ *     errors[],
+ *     truncated,      // ALWAYS present
+ *     omitted[],      // roots/branches not walked, with a reason
+ *     counts          // {nodes, edges, manual_review, errors, omitted, truncated}
+ *   }
+ *
+ * B12 Guarantees:
+ *   - every root is processed; roots beyond MAX_ROOTS are REPORTED (truncated +
+ *     manualReview), never silently dropped;
+ *   - each unique IDENTITY is scanned once, but EVERY incoming edge survives
+ *     deduplication (multiple parents -> multiple edges), so the queue key is
+ *     parentIdentity|method|table|sys_id, not table|sys_id;
+ *   - cycles are safe (expansion is guarded by the visited-identity set while
+ *     the edge is still recorded);
+ *   - MAX_DEPTH / MAX_NODES / MAX_QUEUE are enforced AND reported;
+ *   - analyzer errors, manual reviews and truncation from the script analyzer,
+ *     the related-config analyzer and the dynamic scanner are all retained;
+ *   - every edge carries evidence, and every node carries an `evidence` array
+ *     explaining WHY it is required (the UI renders this);
+ *   - AMBIGUOUS / UNVERIFIED / MISSING identities (sys_ui_policy_action,
+ *     sys_db_object, ...) are NO LONGER skipped: a node is created with a
+ *     fallback key (table|sys_id), identity_status is preserved and
+ *     recommendation is MANUAL_REVIEW. Such nodes are not expanded, but the
+ *     node and its incoming edges are kept. Nothing may vanish.
+ *   - success is false whenever truncated is true.
+ *
+ * SCOPE SAFETY: this class only orchestrates. All metadata work lives in
+ * IDGTableMeta, identity in IDGDependencyIdentity, discovery in the three
+ * analyzers. Construction failures are surfaced in errors[], never swallowed.
+ */
+IDGDependencyGraph.prototype = {
+
+    initialize: function () {
+
+        this.initErrors = [];
+
+        this.identityService = new IDGDependencyIdentity();
+
+        // Each analyzer is constructed defensively: an unresolvable Script
+        // Include reference must surface as an error, not an exception that
+        // kills the whole scan.
+        this.scriptAnalyzer = this._construct('IDGScriptAnalyzer', function () {
+            return new IDGScriptAnalyzer();
+        });
+
+        this.relatedAnalyzer = this._construct('IDGRelatedConfigAnalyzer', function () {
+            return new IDGRelatedConfigAnalyzer();
+        });
+
+        this.dynamicScanner = this._construct('IDGDynamicDependencyScanner', function () {
+            return new IDGDynamicDependencyScanner();
+        });
+
+        this.MAX_DEPTH = 5;
+        this.MAX_NODES = 500;
+        this.MAX_ROOTS = 100;
+        this.MAX_QUEUE = 5000;
+        this.MAX_OMITTED = 100;
+
+        /*
+         * Manual-review aggregation bounds. A concrete dependency (one that has
+         * a table AND a sys_id) always gets its own group, so a real dependency
+         * can never be merged away. Only pattern-level findings that have no
+         * concrete target -- a dynamically built table name, an unresolvable
+         * property name -- collapse across parents, and even then the affected
+         * records are retained. See _manualKey.
+         */
+        this.MAX_MANUAL_OCCURRENCES = 5;
+        this.MAX_MANUAL_AFFECTED = 25;
+    },
+
+    _construct: function (name, factory) {
+        try {
+            return factory();
+        } catch (ex) {
+            this.initErrors.push('Unable to instantiate ' + name + ': ' +
+                String(ex.message || ex));
+            return null;
+        }
+    },
+
+    analyze: function (rootRecords, options) {
+
+        options = options || {};
+
+        /*
+         * CONTROLLED BATCHING (Phase 4).
+         *
+         * Limits may be raised per call, and a large package can be walked in
+         * CONTINUATION BATCHES instead of raising the caps globally:
+         *
+         *   options.maxDepth / maxNodes / maxRoots / maxQueue  - per-call caps
+         *   options.rootOffset  - index of the first root to process
+         *   options.rootLimit   - how many roots to process in this batch
+         *
+         * The result reports roots_total / roots_processed / roots_remaining and
+         * next_root_offset, so a caller can resume exactly where it stopped.
+         * Roots deferred to a later batch are NOT counted as truncation --
+         * truncation means "analysis was cut short", whereas a deferred batch is
+         * explicitly resumable. Both are reported, and they are distinguished.
+         */
+        if (options.maxDepth) {
+            this.MAX_DEPTH = Number(options.maxDepth);
+        }
+
+        if (options.maxNodes) {
+            this.MAX_NODES = Number(options.maxNodes);
+        }
+
+        if (options.maxRoots) {
+            this.MAX_ROOTS = Number(options.maxRoots);
+        }
+
+        if (options.maxQueue) {
+            this.MAX_QUEUE = Number(options.maxQueue);
+        }
+
+        var output = {
+            success: true,
+            nodes: [],
+            edges: [],
+            manualReview: [],
+            errors: [],
+            truncated: false,
+            omitted: [],
+            /*
+             * Attribution roll-up: WHICH limit cut the analysis short and how
+             * many times. The per-branch detail is already in manualReview and
+             * omitted; this makes the cause reportable in one line.
+             */
+            truncation: {
+                truncated: false,
+                limits_hit: {},
+                limits: {
+                    MAX_DEPTH: this.MAX_DEPTH,
+                    MAX_NODES: this.MAX_NODES,
+                    MAX_ROOTS: this.MAX_ROOTS,
+                    MAX_QUEUE: this.MAX_QUEUE
+                },
+                roots_total: 0,
+                roots_processed: 0,
+                roots_remaining: 0,
+                next_root_offset: 0,
+                batched: false
+            }
+        };
+
+        for (var e = 0; e < this.initErrors.length; e++) {
+            output.errors.push(this.initErrors[e]);
+        }
+
+        if (!rootRecords || !rootRecords.length) {
+            output.success = false;
+            output.errors.push("No root configuration records provided.");
+            this._finalizeManual(output);
+            output.counts = this._counts(output);
+            return output;
+        }
+
+        var queue = [];
+        var visited = {};
+        var nodeIndex = {};
+        var scheduled = {};
+        var edgeKeys = {};
+
+        // Slice the roots for this continuation batch.
+        var rootOffset = Number(options.rootOffset || 0);
+
+        if (rootOffset < 0) {
+            rootOffset = 0;
+        }
+
+        var rootLimit = options.rootLimit ? Number(options.rootLimit) : 0;
+
+        var batchRoots = rootLimit > 0 ?
+            rootRecords.slice(rootOffset, rootOffset + rootLimit) :
+            rootRecords.slice(rootOffset);
+
+        output.truncation.roots_total = rootRecords.length;
+        output.truncation.roots_processed = batchRoots.length;
+        output.truncation.roots_remaining =
+            Math.max(0, rootRecords.length - (rootOffset + batchRoots.length));
+        output.truncation.next_root_offset = rootOffset + batchRoots.length;
+        output.truncation.batched = rootOffset > 0 || rootLimit > 0;
+
+        // Add package root records to the queue. Every root in THIS batch is processed.
+        for (var i = 0; i < batchRoots.length; i++) {
+
+            var root = batchRoots[i];
+
+            if (!root || !root.table || !root.sys_id) {
+                this._pushManual(output, {
+                    status: "INVALID_ROOT",
+                    record: root || null,
+                    reason: "Root entry " + i + " has no table/sys_id and cannot be analysed."
+                });
+                continue;
+            }
+
+            if (i >= this.MAX_ROOTS) {
+                // Reported, never silently dropped.
+                output.truncated = true;
+                this._pushManual(output, {
+                    status: "MAX_ROOTS_EXCEEDED",
+                    table: root.table,
+                    sys_id: root.sys_id,
+                    reason: "More than " + this.MAX_ROOTS + " roots were supplied; this root was " +
+                        "not analysed."
+                });
+                this._omit(output, root.table, root.sys_id,
+                    "MAX_ROOTS (" + this.MAX_ROOTS + ") exceeded.");
+                continue;
+            }
+
+            this._enqueue(
+                queue,
+                scheduled,
+                output,
+                {
+                    table: root.table,
+                    sys_id: root.sys_id,
+                    depth: 0,
+                    parentIdentity: "PACKAGE_ROOT",
+                    method: "PACKAGE",
+                    required: true,
+                    confidence: "HIGH",
+                    reason: "Captured in the package being analysed.",
+                    sourceTable: "sys_update_set",
+                    sourceSysId: root.update_set || ""
+                }
+            );
+        }
+
+        while (queue.length > 0) {
+
+            var current = queue.shift();
+
+            if (current.depth > this.MAX_DEPTH) {
+
+                output.truncated = true;
+
+                this._pushManual(output, {
+                    status: "MAX_DEPTH_REACHED",
+                    table: current.table,
+                    sys_id: current.sys_id,
+                    depth: current.depth,
+                    parent_identity: current.parentIdentity,
+                    reason: "Dependency chain is deeper than MAX_DEPTH (" + this.MAX_DEPTH +
+                        "); this branch was not expanded."
+                });
+
+                this._omit(output, current.table, current.sys_id,
+                    "MAX_DEPTH (" + this.MAX_DEPTH + ") reached.");
+
+                continue;
+            }
+
+            var record = new GlideRecord(current.table);
+            var identityResult = null;
+            var status = "MISSING";
+
+            if (record.isValid() && record.get(current.sys_id)) {
+                identityResult = this.identityService.getIdentityFromRecord(record);
+                status = identityResult ? identityResult.status : "IDENTITY_ERROR";
+            } else {
+                this._pushManual(output, {
+                    status: "SOURCE_RECORD_NOT_FOUND",
+                    table: current.table,
+                    sys_id: current.sys_id,
+                    parent_identity: current.parentIdentity,
+                    reason: "Record " + current.table + ":" + current.sys_id + " is missing or " +
+                        "not readable in this scope; it is kept as a node for manual review."
+                });
+            }
+
+            var resolved = status === "RESOLVED" && identityResult && identityResult.identity;
+
+            // B12: fallback key keeps AMBIGUOUS / UNVERIFIED / MISSING nodes alive.
+            var key = resolved ? identityResult.identity : (current.table + "|" + current.sys_id);
+
+            var evidence = {
+                from: current.parentIdentity,
+                method: current.method,
+                required: current.required === true,
+                confidence: current.confidence || "MEDIUM",
+                reason: current.reason || "",
+                source_table: current.sourceTable || "",
+                source_sys_id: current.sourceSysId || ""
+            };
+
+            // Preserve EVERY incoming edge, including circular relationships
+            // and edges into an already-deduplicated node.
+            if (current.parentIdentity) {
+                this._addEdge(output, edgeKeys, current.parentIdentity, key, evidence);
+            }
+
+            if (visited[key]) {
+
+                // Deduplicated node: keep the extra justification.
+                var existing = nodeIndex[key];
+
+                if (existing) {
+                    existing.evidence.push(evidence);
+
+                    if (evidence.required) {
+                        existing.required = true;
+                    }
+                }
+
+                continue;
+            }
+
+            if (output.nodes.length >= this.MAX_NODES) {
+
+                output.truncated = true;
+
+                output.errors.push("Maximum unique dependency count reached.");
+
+                this._pushManual(output, {
+                    status: "MAX_NODES_REACHED",
+                    table: current.table,
+                    sys_id: current.sys_id,
+                    parent_identity: current.parentIdentity,
+                    reason: "MAX_NODES (" + this.MAX_NODES + ") reached before this dependency " +
+                        "was added."
+                });
+
+                this._omit(output, current.table, current.sys_id,
+                    "MAX_NODES (" + this.MAX_NODES + ") reached.");
+
+                continue;
+            }
+
+            visited[key] = true;
+
+            var node = {
+                key: key,
+                identity: resolved ? identityResult.identity : "",
+                identity_status: status,
+                table: current.table,
+                sys_id: current.sys_id,
+                depth: current.depth,
+                discovery_method: current.method,
+                required: current.required === true,
+                confidence: current.confidence || "MEDIUM",
+                expanded: resolved === true,
+                recommendation: resolved ? "INCLUDE" : "MANUAL_REVIEW",
+                evidence: [evidence]
+            };
+
+            output.nodes.push(node);
+            nodeIndex[key] = node;
+
+            if (!resolved) {
+
+                // Kept as a node, flagged for a human, but not expanded.
+                this._pushManual(output, {
+                    status: "IDENTITY_" + status,
+                    key: key,
+                    table: current.table,
+                    sys_id: current.sys_id,
+                    parent_identity: current.parentIdentity,
+                    recommendation: "MANUAL_REVIEW",
+                    reason: identityResult ?
+                        (identityResult.message ||
+                            "Identity status " + status + " is not comparable across instances.") :
+                        "Identity service returned no result."
+                });
+
+                continue;
+            }
+
+            var identity = identityResult.identity;
+
+            /*
+             * 1. Script-based dependency discovery.
+             */
+            if (!this.scriptAnalyzer) {
+
+                output.errors.push("Script analyzer is unavailable; script dependencies were " +
+                    "not discovered for " + current.table + ":" + current.sys_id);
+
+            } else {
+
+                var scriptResult = this.scriptAnalyzer.analyzeRecord(
+                    current.table,
+                    current.sys_id
+                );
+
+                if (scriptResult) {
+
+                    var scriptDependencies =
+                        scriptResult.references ||
+                        scriptResult.dependencies ||
+                        [];
+
+                    this._enqueueDependencies(
+                        queue,
+                        scheduled,
+                        output,
+                        scriptDependencies,
+                        identity,
+                        "SCRIPT",
+                        current
+                    );
+
+                    this._collectManualReview(
+                        output,
+                        scriptResult.manualReview,
+                        identity,
+                        "SCRIPT"
+                    );
+
+                    this._collectErrors(
+                        output,
+                        scriptResult.errors,
+                        current.table,
+                        "SCRIPT"
+                    );
+
+                    this._collectOmissions(output, scriptResult, identity, "SCRIPT");
+
+                    if (scriptResult.truncated) {
+                        output.truncated = true;
+                    }
+
+                    if (scriptResult.success === false &&
+                        (!scriptResult.errors ||
+                            scriptResult.errors.length === 0)) {
+
+                        output.errors.push(
+                            "Script analyzer failed for " +
+                            current.table + ":" + current.sys_id
+                        );
+                    }
+
+                } else {
+
+                    output.errors.push(
+                        "Script analyzer returned no result for " +
+                        current.table + ":" + current.sys_id
+                    );
+                }
+            }
+
+            /*
+             * 2. Approved related-configuration discovery.
+             */
+            if (!this.relatedAnalyzer) {
+
+                output.errors.push("Related configuration analyzer is unavailable; related " +
+                    "configuration was not discovered for " + current.table + ":" +
+                    current.sys_id);
+
+            } else {
+
+                var relatedResult = this.relatedAnalyzer.discover(
+                    current.table,
+                    current.sys_id
+                );
+
+                if (relatedResult) {
+
+                    this._enqueueDependencies(
+                        queue,
+                        scheduled,
+                        output,
+                        relatedResult.dependencies,
+                        identity,
+                        "RELATED_CONFIG",
+                        current
+                    );
+
+                    this._collectManualReview(
+                        output,
+                        relatedResult.manualReview,
+                        identity,
+                        "RELATED_CONFIG"
+                    );
+
+                    this._collectErrors(
+                        output,
+                        relatedResult.errors,
+                        current.table,
+                        "RELATED_CONFIG"
+                    );
+
+                    this._collectOmissions(output, relatedResult, identity, "RELATED_CONFIG");
+
+                    if (relatedResult.truncated) {
+                        output.truncated = true;
+                    }
+
+                    if (relatedResult.success === false &&
+                        (!relatedResult.errors ||
+                            relatedResult.errors.length === 0)) {
+
+                        output.errors.push(
+                            "Related configuration analyzer failed for " +
+                            current.table + ":" + current.sys_id
+                        );
+                    }
+
+                } else {
+
+                    output.errors.push(
+                        "Related configuration analyzer returned no result for " +
+                        current.table + ":" + current.sys_id
+                    );
+                }
+            }
+
+            /*
+             * 3. Metadata-based dynamic reference discovery.
+             */
+            if (!this.dynamicScanner) {
+
+                output.errors.push("Dynamic scanner is unavailable; reference dependencies were " +
+                    "not discovered for " + current.table + ":" + current.sys_id);
+
+            } else {
+
+                var dynamicResult = this.dynamicScanner.discover(
+                    current.table,
+                    current.sys_id
+                );
+
+                if (dynamicResult) {
+
+                    this._enqueueDependencies(
+                        queue,
+                        scheduled,
+                        output,
+                        dynamicResult.dependencies,
+                        identity,
+                        "DYNAMIC_REFERENCE",
+                        current
+                    );
+
+                    this._collectManualReview(
+                        output,
+                        dynamicResult.manualReview,
+                        identity,
+                        "DYNAMIC_REFERENCE"
+                    );
+
+                    this._collectErrors(
+                        output,
+                        dynamicResult.errors,
+                        current.table,
+                        "DYNAMIC_REFERENCE"
+                    );
+
+                    this._collectOmissions(output, dynamicResult, identity, "DYNAMIC_REFERENCE");
+
+                    if (dynamicResult.truncated) {
+                        output.truncated = true;
+                    }
+
+                } else {
+
+                    output.errors.push(
+                        "Dynamic scanner returned no result for " +
+                        current.table + ":" + current.sys_id
+                    );
+                }
+            }
+        }
+
+        this._finalizeManual(output);
+
+        output.counts = this._counts(output);
+
+        // Success means the analysis executed completely and without analyzer
+        // errors. It does NOT mean the package is deployment-ready.
+        output.success =
+            output.errors.length === 0 &&
+            output.truncated === false;
+
+        return output;
+    },
+
+    _counts: function (output) {
+        return {
+            nodes: output.nodes.length,
+            edges: output.edges.length,
+            manual_review: output.manualReview.length,
+            manual_review_occurrences: output.manualReviewTotal || 0,
+            errors: output.errors.length,
+            omitted: output.omitted.length,
+            truncated: output.truncated === true,
+            // Which cap fired, e.g. {MAX_DEPTH: 12}. Empty when nothing was cut.
+            limits_hit: (output.truncation && output.truncation.limits_hit) || {},
+            roots_total: (output.truncation && output.truncation.roots_total) || 0,
+            roots_processed: (output.truncation && output.truncation.roots_processed) || 0,
+            roots_remaining: (output.truncation && output.truncation.roots_remaining) || 0
+        };
+    },
+
+    /*
+     * Aggregation key.
+     *
+     * When the finding names a concrete record (table + sys_id) the key
+     * includes that record, so each real dependency stays a distinct group and
+     * nothing is lost to deduplication.
+     *
+     * When there is no concrete target the finding describes a PATTERN (for
+     * example "table name is dynamically determined"). Those are keyed by
+     * status + method + table + normalised reason, so the 2000+ identical
+     * occurrences produced by scanning a few large scripts collapse into one
+     * actionable row that still carries its evidence and affected records.
+     */
+    _manualKey: function (entry) {
+
+        var concrete = entry.sys_id ? (entry.table || '') + '|' + entry.sys_id : '';
+
+        var reason = String(entry.reason || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+
+        return [
+            entry.status || 'MANUAL_REVIEW',
+            entry.discovery_method || '',
+            entry.table || '',
+            concrete,
+            concrete ? '' : reason
+        ].join('~');
+    },
+
+    /*
+     * Aggregating collector. Replaces output.manualReview.push() everywhere.
+     * Retains: occurrence count, the distinct records affected, and a bounded
+     * sample of the full original detail objects as evidence.
+     */
+    /*
+     * Count a limit hit by name so the caller can report WHICH cap cut the
+     * analysis short, not merely that something did. Measured example: the
+     * baseline reported truncated=true at 180 nodes against MAX_NODES=500,
+     * because the real limiter was MAX_DEPTH.
+     */
+    _limitHit: function (output, limitName) {
+        if (!output.truncation) {
+            return;
+        }
+
+        output.truncation.truncated = true;
+        output.truncation.limits_hit[limitName] =
+            (output.truncation.limits_hit[limitName] || 0) + 1;
+    },
+
+    _pushManual: function (output, entry) {
+
+        if (!output._manualIndex) {
+            output._manualIndex = {};
+        }
+
+        // Attribute the four traversal limits as they are reported.
+        var status = String(entry.status || '');
+
+        if (status === 'MAX_DEPTH_REACHED') {
+            this._limitHit(output, 'MAX_DEPTH');
+        } else if (status === 'MAX_NODES_REACHED') {
+            this._limitHit(output, 'MAX_NODES');
+        } else if (status === 'MAX_QUEUE_REACHED') {
+            this._limitHit(output, 'MAX_QUEUE');
+        } else if (status === 'MAX_ROOTS_EXCEEDED') {
+            this._limitHit(output, 'MAX_ROOTS');
+        }
+
+        var key = this._manualKey(entry);
+        var group = output._manualIndex[key];
+
+        if (!group) {
+
+            group = {
+                status: entry.status || 'MANUAL_REVIEW',
+                discovery_method: entry.discovery_method || '',
+                table: entry.table || '',
+                sys_id: entry.sys_id || '',
+                key: entry.key || '',
+                recommendation: entry.recommendation || 'MANUAL_REVIEW',
+                reason: entry.reason || '',
+                count: 0,
+                affected_record_count: 0,
+                affected_records: [],
+                affected_records_truncated: false,
+                occurrences: [],
+                occurrences_truncated: false
+            };
+
+            group._origins = {};
+
+            output._manualIndex[key] = group;
+            output.manualReview.push(group);
+        }
+
+        group.count++;
+
+        // Which source records are affected -- this is what makes an aggregated
+        // row actionable rather than just a count.
+        var origin = entry.parent_identity || entry.key ||
+            ((entry.table && entry.sys_id) ? entry.table + ':' + entry.sys_id : '');
+
+        if (origin && !group._origins[origin]) {
+
+            group._origins[origin] = true;
+            group.affected_record_count++;
+
+            if (group.affected_records.length < this.MAX_MANUAL_AFFECTED) {
+                group.affected_records.push(origin);
+            } else {
+                group.affected_records_truncated = true;
+            }
+        }
+
+        if (group.occurrences.length < this.MAX_MANUAL_OCCURRENCES) {
+            group.occurrences.push(entry.details || entry);
+        } else {
+            group.occurrences_truncated = true;
+        }
+
+        return group;
+    },
+
+    /*
+     * Drop internal bookkeeping and publish the raw occurrence total, so the
+     * aggregation can never be mistaken for suppression.
+     */
+    _finalizeManual: function (output) {
+
+        var occurrences = 0;
+
+        for (var i = 0; i < output.manualReview.length; i++) {
+
+            var group = output.manualReview[i];
+
+            occurrences += group.count || 1;
+
+            delete group._origins;
+        }
+
+        output.manualReviewTotal = occurrences;
+
+        delete output._manualIndex;
+    },
+
+    _enqueueDependencies: function (
+        queue,
+        scheduled,
+        output,
+        dependencies,
+        parentIdentity,
+        defaultMethod,
+        parent
+    ) {
+
+        if (!dependencies || !dependencies.length) {
+            return;
+        }
+
+        for (var i = 0; i < dependencies.length; i++) {
+
+            var dependency = dependencies[i];
+
+            if (!dependency ||
+                !dependency.table ||
+                !dependency.sys_id) {
+
+                this._pushManual(output, {
+                    status: "INVALID_DEPENDENCY_RESULT",
+                    parent_identity: parentIdentity,
+                    discovery_method: defaultMethod,
+                    details: dependency || null,
+                    reason: "Analyzer returned a dependency without table/sys_id."
+                });
+
+                continue;
+            }
+
+            var dependencyMethod = String(dependency.discovery_method ||
+                dependency.method || defaultMethod || '').toUpperCase();
+            var isRequired = dependency.required === true || dependency.required === 'true';
+            var isScriptReference = dependencyMethod.indexOf('SCRIPT') !== -1;
+            var isPolicyReference = !!dependency.policy || dependencyMethod.indexOf('POLICY') !== -1;
+
+            // Ignore optional/data references. Keep static script references and
+            // explicitly policy-backed/mandatory configuration relationships.
+            if (!isRequired && !isScriptReference && !isPolicyReference) {
+                this._omit(output, dependency.table, dependency.sys_id,
+                    (dependencyMethod || defaultMethod) + ': optional or data reference is not a required deployment dependency.');
+                continue;
+            }
+
+            this._enqueue(
+                queue,
+                scheduled,
+                output,
+                {
+                    table: dependency.table,
+                    sys_id: dependency.sys_id,
+                    depth: parent.depth + 1,
+                    parentIdentity: parentIdentity,
+                    method: dependency.discovery_method ||
+                        dependency.method ||
+                        defaultMethod,
+                    required: isRequired || isScriptReference || isPolicyReference,
+                    confidence: dependency.confidence ||
+                        "MEDIUM",
+                    reason: dependency.reason ||
+                        dependency.message ||
+                        (dependency.policy ?
+                            'Required by policy "' + dependency.policy + '".' :
+                            defaultMethod + " discovery from " + parent.table + ":" +
+                            parent.sys_id),
+                    sourceTable: parent.table,
+                    sourceSysId: parent.sys_id
+                }
+            );
+        }
+    },
+
+    /*
+     * The queue key includes the parent and the method so that a node reached
+     * from several parents produces several edges (B12) while the same
+     * parent/method pair is never queued twice.
+     */
+    _enqueue: function (
+        queue,
+        scheduled,
+        output,
+        item
+    ) {
+
+        var key = item.parentIdentity + "|" + item.method + "|" +
+            item.table + "|" + item.sys_id;
+
+        if (scheduled[key]) {
+            return;
+        }
+
+        if (queue.length >= this.MAX_QUEUE) {
+
+            output.truncated = true;
+
+            output.errors.push(
+                "Maximum dependency queue size reached."
+            );
+
+            this._pushManual(output, {
+                status: "MAX_QUEUE_REACHED",
+                table: item.table,
+                sys_id: item.sys_id,
+                parent_identity: item.parentIdentity,
+                reason: "MAX_QUEUE (" + this.MAX_QUEUE + ") reached; this dependency was not " +
+                    "analysed."
+            });
+
+            this._omit(output, item.table, item.sys_id,
+                "MAX_QUEUE (" + this.MAX_QUEUE + ") reached.");
+
+            return;
+        }
+
+        scheduled[key] = true;
+        queue.push(item);
+    },
+
+    _collectManualReview: function (
+        output,
+        items,
+        parentIdentity,
+        method
+    ) {
+
+        if (!items || !items.length) {
+            return;
+        }
+
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i] || {};
+            var itemMethod = String(item.method || method || '').toUpperCase();
+            var required = item.required === true || item.required === 'true';
+            var policyBacked = !!item.policy || itemMethod.indexOf('POLICY') !== -1 ||
+                String(method || '').toUpperCase().indexOf('POLICY') !== -1;
+            var scriptBacked = String(method || '').toUpperCase().indexOf('SCRIPT') !== -1;
+
+            // An uncertain optional/data reference is not promoted to a blocker.
+            // Keep unresolved script references and policy-backed findings visible.
+            if (!required && !policyBacked && !scriptBacked) {
+                this._omit(output, item.table || '', item.sys_id || '',
+                    (itemMethod || method) + ': unconfirmed optional/data relationship; omitted from blocking dependency review.');
+                continue;
+            }
+
+            this._pushManual(output, {
+                status: item.status || "MANUAL_REVIEW",
+                parent_identity: parentIdentity,
+                discovery_method: method,
+                table: item.table || "",
+                sys_id: item.sys_id || "",
+                reason: item.reason || item.message || "",
+                details: item
+            });
+        }
+    },
+
+    _collectErrors: function (
+        output,
+        errors,
+        table,
+        method
+    ) {
+
+        if (!errors || !errors.length) {
+            return;
+        }
+
+        for (var i = 0; i < errors.length; i++) {
+
+            output.errors.push(
+                method + " analyzer [" + table + "]: " +
+                errors[i]
+            );
+        }
+    },
+
+    /*
+     * Analyzer `omitted` / `skipped` entries are deliberate, reasoned
+     * suppressions. They are kept so the UI can prove nothing vanished.
+     */
+    _collectOmissions: function (output, result, parentIdentity, method) {
+
+        /*
+         * ANALYZER-LEVEL TRUNCATION.
+         *
+         * An analyzer can stop on its own limit (for example
+         * MAX_RECORDS_PER_FIELD while expanding one policy relationship). That
+         * is NOT one of the graph's four traversal caps, so it would otherwise
+         * set truncated=true with an empty limits_hit, leaving the cause
+         * invisible. Collect the structured entries and attribute them under
+         * their own limit names so the scan can always explain what was not
+         * analysed.
+         */
+        if (result.truncations && result.truncations.length) {
+
+            if (!output.truncation.analyzer_truncations) {
+                output.truncation.analyzer_truncations = [];
+            }
+
+            for (var t = 0; t < result.truncations.length; t++) {
+
+                var entry = result.truncations[t];
+
+                entry.parent_identity = parentIdentity;
+                entry.discovery_method = method;
+
+                output.truncation.analyzer_truncations.push(entry);
+
+                this._limitHit(output, entry.analyzer + '.' + entry.limit_type);
+
+                if (entry.remaining_determinable && entry.remaining > 0) {
+                    output.truncation.dependencies_not_analysed =
+                        (output.truncation.dependencies_not_analysed || 0) + entry.remaining;
+                }
+            }
+
+            output.truncated = true;
+        }
+
+        var lists = [result.omitted, result.skipped];
+
+        for (var l = 0; l < lists.length; l++) {
+
+            var list = lists[l];
+
+            if (!list || !list.length) {
+                continue;
+            }
+
+            for (var i = 0; i < list.length; i++) {
+
+                if (output.omitted.length >= this.MAX_OMITTED) {
+                    return;
+                }
+
+                output.omitted.push({
+                    parent_identity: parentIdentity,
+                    discovery_method: method,
+                    table: list[i].table || "",
+                    sys_id: list[i].sys_id || "",
+                    source: list[i].source || "",
+                    reason: list[i].reason || ""
+                });
+            }
+        }
+    },
+
+    _omit: function (output, table, sysId, reason) {
+
+        if (output.omitted.length >= this.MAX_OMITTED) {
+            return;
+        }
+
+        output.omitted.push({
+            table: table,
+            sys_id: sysId,
+            reason: reason
+        });
+    },
+
+    _addEdge: function (
+        output,
+        edgeKeys,
+        from,
+        to,
+        evidence
+    ) {
+
+        var key = from + "|" + to + "|" + evidence.method;
+
+        if (edgeKeys[key]) {
+            return;
+        }
+
+        edgeKeys[key] = true;
+
+        output.edges.push({
+            from: from,
+            to: to,
+            method: evidence.method,
+            required: evidence.required === true,
+            confidence: evidence.confidence || "MEDIUM",
+            reason: evidence.reason || "",
+            source_table: evidence.source_table || "",
+            source_sys_id: evidence.source_sys_id || ""
+        });
+    },
+
+    type: "IDGDependencyGraph"
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:58:55</sys_created_on>
+        <sys_id>cbdb981a837813100b951896feaad3fb</sys_id>
+        <sys_mod_count>1</sys_mod_count>
+        <sys_name>IDGDependencyGraph</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_cbdb981a837813100b951896feaad3fb</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-01 08:56:24</sys_updated_on>
+    </sys_script_include>
+</record_update>

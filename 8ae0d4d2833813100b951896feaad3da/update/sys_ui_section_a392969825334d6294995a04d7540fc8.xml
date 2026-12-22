@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_ui_section caption="Deployment Environment" section_id="a392969825334d6294995a04d7540fc8" sys_domain="global" table="x_2331182_intell_0_env" version="3" view="">
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>0</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>e8c86dccd6b04d97ba55ba108fba2e6b</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>name</element>
+            <position>1</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>207b8e8c44db4544acd7a9b3d04d94d5</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>environment</element>
+            <position>2</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>23b053481348499a908ad43db0cd1aa9</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>instance_url</element>
+            <position>3</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>24309671e3b14ba0a5c7b596fbd43fd2</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>verify_endpoint_path</element>
+            <position>4</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>0d2fa526317344f6b3c1258efdf4b2b0</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>active</element>
+            <position>5</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>bcfe5d048829401babb691c325b2ecd5</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>6</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>1ae746f3c201465e85b6ec0947df7819</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>connection_alias</element>
+            <position>7</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>53a1838a1f984c8f97a2e870ccf34d02</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>integration_status</element>
+            <position>8</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>c48f7bb824fa4c9aa26a6f427d002262</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>last_verified</element>
+            <position>9</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>ffdc0ffa10ec4dd2b0f405b484429551</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>capture_allowed</element>
+            <position>10</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>778063376c90499fb01f7d7f00df56ab</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>11</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>a983743b88e24519bb14d71e62b31440</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Deployment Environment" display_value="Deployment Environment" name="x_2331182_intell_0_env" sys_domain="global" view="Default view">a392969825334d6294995a04d7540fc8</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_section action="INSERT_OR_UPDATE">
+            <caption>Deployment Environment</caption>
+            <header>false</header>
+            <name>x_2331182_intell_0_env</name>
+            <roles/>
+            <sys_class_name>sys_ui_section</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:24</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>a392969825334d6294995a04d7540fc8</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>x_2331182_intell_0_env</sys_name>
+            <sys_overrides/>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_ui_section_a392969825334d6294995a04d7540fc8</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:24</sys_updated_on>
+            <sys_user/>
+            <title>false</title>
+            <view display_value="Default view" name="NULL">Default view</view>
+            <view_name/>
+        </sys_ui_section>
+    </sys_ui_section>
+</record_update>

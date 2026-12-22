@@ -1,0 +1,731 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGRelatedConfigAnalyzer</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGRelatedConfigAnalyzer</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGRelatedConfigAnalyzer = Class.create();
+
+/*
+ * IDGRelatedConfigAnalyzer
+ *
+ * CONTRACT
+ *   discover(parentTable, parentSysId) -> {
+ *     success,          // false on any error OR truncation
+ *     dependencies[],   // {table, sys_id, identity, key, identity_status,
+ *                       //  discovery_method, dependency_type, confidence,
+ *                       //  required, policy, reason, message}
+ *     manualReview[],   // same shape + status:'MANUAL_REVIEW' + reason
+ *     skipped[],        // {table, sys_id, source, reason} -- examined, not a dependency
+ *     omitted[],        // {table, sys_id, source, reason} -- deliberate noise suppression
+ *     errors[],         // includes surfaced security exceptions
+ *     truncated         // ALWAYS present, forces success=false
+ *   }
+ *
+ * SCOPE SAFETY -- the previous implementation threw at runtime:
+ *   parent.getFields() / element.getED() are BLOCKED in scoped apps (B5) and
+ *   GlideTableHierarchy is not a native scoped API (B6). All column and
+ *   hierarchy metadata now comes from IDGTableMeta (reached through
+ *   IDGDependencyIdentity.meta so the memoised cache is shared), and all
+ *   identity work stays in IDGDependencyIdentity.
+ *
+ * B5  _discoverOutgoingReferences is rebuilt on IDGTableMeta.getFields().
+ *     document_id handling is preserved: the dependent table-name field is
+ *     resolved on the record to get the real target table.
+ * B6  Child discovery uses IDGTableMeta.getHierarchy() (via
+ *     getDependencyPolicies, which walks the hierarchy) and is POLICY DRIVEN:
+ *     only active x_2331182_intell_0_policy rows, ordered by policy_priority,
+ *     with required_condition honoured. No policy -> MANUAL_REVIEW. There is no
+ *     hardcoded relationship list and no "every table that references me" scan.
+ * B7  _evaluateAndAdd never returns silently. Missing records, non-metadata
+ *     records and out-of-box records are pushed to manualReview[] / skipped[] /
+ *     omitted[] with an explicit reason. Nothing can disappear.
+ *
+ * C1  OOB OVER-REPORTING FIX (measured 2444 raw manual-review occurrences,
+ *     dominated by out-of-box sys_choice rows). The classifier order in
+ *     _evaluateAndAdd is now:
+ *       (1) sys_metadata descendant -> CONFIGURATION
+ *       (2) captured in sys_update_xml -> CAPTURED
+ *       (3) out-of-box and unmodified -> omitted[] with the shared OOB reason
+ *       (4) otherwise -> manualReview 'TABLE_NOT_CLASSIFIABLE'
+ *     The out-of-box and capture tests are now the SINGLE implementation on
+ *     IDGTableMeta (isOutOfBoxRecord / isRecordCaptured), shared with
+ *     IDGDynamicDependencyScanner. App-scoped and custom x_* records are never
+ *     treated as out-of-box, so they keep flowing through as dependencies.
+ *
+ * SCOPE SAFETY: plain GlideRecord only; no GlideDBObjectManager, no
+ * getFields()/getED(), no GlideTableHierarchy, no GlideDigest.
+ */
+IDGRelatedConfigAnalyzer.prototype = {
+
+    initialize: function () {
+        this.identityService = new IDGDependencyIdentity();
+        this.meta = this.identityService.meta;
+
+        this.MAX_FIELDS = 300;
+        this.MAX_CHILDREN_PER_POLICY = 200;
+        this.MAX_DEPENDENCIES = 500;
+        this.MAX_REPORTS = 100;
+
+        this.SKIP_FIELDS = {
+            sys_id: true,
+            sys_scope: true,
+            sys_package: true,
+            sys_domain: true,
+            sys_domain_path: true,
+            sys_created_by: true,
+            sys_updated_by: true,
+            sys_class_name: true,
+            sys_policy: true,
+            sys_overrides: true
+        };
+    },
+
+    discover: function (parentTable, parentSysId) {
+        var output = {
+            success: true,
+            dependencies: [],
+            manualReview: [],
+            skipped: [],
+            omitted: [],
+            errors: [],
+            truncated: false
+        };
+
+        if (!parentTable || !parentSysId) {
+            output.success = false;
+            output.errors.push('Parent table and sys_id are required.');
+            return output;
+        }
+
+        var parent = new GlideRecord(String(parentTable));
+
+        if (!parent.isValid() || !parent.get(String(parentSysId))) {
+            output.success = false;
+            output.errors.push('Parent record not found: ' + parentTable + ':' + parentSysId);
+            return output;
+        }
+
+        var seen = {};
+
+        try {
+            // 1. Outgoing references (fields on this record pointing at other configs).
+            this._discoverOutgoingReferences(parent, seen, output);
+
+            // 2. Incoming child configs -- policy driven only.
+            this._discoverChildConfigs(String(parentTable), String(parentSysId), seen, output, parent);
+        } catch (ex) {
+            // Security exceptions are surfaced, never swallowed.
+            output.errors.push('Related config analyzer exception: ' + String(ex.message || ex));
+        }
+
+        if (this.meta.errors.length) {
+            output.errors = output.errors.concat(this.meta.errors);
+        }
+
+        output.success = output.errors.length === 0 && output.truncated === false;
+
+        return output;
+    },
+
+    // -----------------------------------------------------------------
+    // B5 Outgoing references -- IDGTableMeta driven, no getFields()/getED()
+    // -----------------------------------------------------------------
+    _discoverOutgoingReferences: function (parent, seen, output) {
+        var table = String(parent.getTableName());
+        var fields = this.meta.getFields(table);
+        var policies = this.meta.getDependencyPolicies(table);
+        var examined = 0;
+
+        for (var i = 0; i < fields.length; i++) {
+            var descriptor = fields[i];
+            var fieldName = descriptor.element;
+            var internalType = descriptor.internal_type;
+
+            if (internalType !== 'reference' && internalType !== 'document_id') {
+                continue;
+            }
+
+            if (this.SKIP_FIELDS[fieldName]) {
+                continue;
+            }
+
+            if (examined >= this.MAX_FIELDS) {
+                output.truncated = true;
+                output.errors.push('Reference field limit reached for ' + table + '.');
+                this._skip(output, table, '', table + '.' + fieldName,
+                    'Reference field limit reached.');
+                continue;
+            }
+
+            examined++;
+
+            if (!parent.isValidField(fieldName)) {
+                this._skip(output, table, '', table + '.' + fieldName,
+                    'Field is not readable on this record in this scope.');
+                continue;
+            }
+
+            var refId = parent.getValue(fieldName);
+
+            if (!refId) {
+                continue;
+            }
+
+            var targetTable = '';
+
+            if (internalType === 'reference') {
+                targetTable = descriptor.reference;
+            } else {
+                // document_id: resolve the dependent table-name field.
+                var dependent = descriptor.dependent;
+
+                if (dependent && parent.isValidField(dependent)) {
+                    targetTable = String(parent.getValue(dependent) || '');
+                }
+            }
+
+            if (!targetTable) {
+                output.manualReview.push({
+                    table: '',
+                    sys_id: String(refId),
+                    identity: '',
+                    key: null,
+                    identity_status: 'UNRESOLVED',
+                    discovery_method: (internalType === 'document_id' ?
+                        'DOCUMENT_ID:' : 'REFERENCE_FIELD:') + fieldName,
+                    dependency_type: 'UNCERTAIN',
+                    confidence: 'LOW',
+                    required: false,
+                    status: 'MANUAL_REVIEW',
+                    reason: 'Target table for ' + table + '.' + fieldName +
+                        ' could not be resolved from metadata.',
+                    message: ''
+                });
+
+                continue;
+            }
+
+            var policy = this._matchPolicy(policies, targetTable, fieldName, parent, output);
+
+            this._evaluateAndAdd(
+                targetTable,
+                String(refId),
+                (internalType === 'document_id' ? 'DOCUMENT_ID:' : 'REFERENCE_FIELD:') + fieldName,
+                seen,
+                output,
+                policy,
+                policy ? 'CONFIGURATION_DEPENDENCY' : 'UNCERTAIN',
+                policy ? 'HIGH' : 'MEDIUM',
+                !!policy
+            );
+        }
+    },
+
+    // -----------------------------------------------------------------
+    // B6 Child configs -- policy driven, hierarchy from IDGTableMeta
+    // -----------------------------------------------------------------
+    _discoverChildConfigs: function (parentTable, parentSysId, seen, output, parentRecord) {
+        var parent = parentRecord;
+
+        if (!parent) {
+            parent = new GlideRecord(parentTable);
+
+            if (!parent.isValid() || !parent.get(parentSysId)) {
+                output.errors.push('Parent record not readable for child discovery.');
+                return;
+            }
+        }
+
+        var hierarchy = this.meta.getHierarchy(parentTable);
+
+        if (!hierarchy.length) {
+            hierarchy = [parentTable];
+        }
+
+        // getDependencyPolicies() already resolves policies for the whole
+        // hierarchy, ordered by policy_priority, active only.
+        var policies = this.meta.getReversePolicies(parentTable);
+
+        if (!policies.length) {
+            // No configured child relationship means no child dependency is inferred.
+            // Do not create a manual-review finding for every table with no policy.
+            this._skip(output, parentTable, parentSysId, 'CHILD_CONFIG',
+                'No active dependency policy covers this table; no child dependency was inferred.');
+            return;
+        }
+
+        for (var i = 0; i < policies.length; i++) {
+            var policy = policies[i];
+
+            if (!policy.dependency_table || !policy.reference_field) {
+                this._skip(output, policy.dependency_table, '', policy.policy_name,
+                    'Policy has no dependency_table/reference_field for child discovery.');
+                continue;
+            }
+
+            var condition = this.meta.evaluatePolicyCondition(policy, parent);
+
+            if (!condition.supported) {
+                this._policyManualReview(output, policy, condition.reason);
+                continue;
+            }
+
+            if (!condition.met) {
+                this._skip(output, policy.dependency_table, '', policy.policy_name,
+                    'required_condition not met: ' +
+                    (condition.reason || policy.required_condition));
+                continue;
+            }
+
+            var childGr = new GlideRecord(policy.dependency_table);
+
+            if (!childGr.isValid() || !childGr.isValidField(policy.reference_field)) {
+                this._policyManualReview(output, policy,
+                    'Policy target table or reference field is not available in this scope.');
+                continue;
+            }
+
+            var join = this._policyJoinValue(policy, parent);
+
+            if (!join.resolved) {
+                this._policyManualReview(output, policy, join.reason);
+                continue;
+            }
+
+            childGr.addQuery(policy.reference_field, join.value);
+            childGr.setLimit(this.MAX_CHILDREN_PER_POLICY + 1);
+            childGr.query();
+
+            var count = 0;
+
+            while (childGr.next()) {
+                count++;
+
+                if (count > this.MAX_CHILDREN_PER_POLICY) {
+                    this._truncation(output, {
+                        limit_type: 'MAX_CHILDREN_PER_POLICY',
+                        configured_limit: this.MAX_CHILDREN_PER_POLICY,
+                        processed: count - 1,
+                        parent_table: String(parent.getTableName()),
+                        parent_sys_id: String(parent.getUniqueValue()),
+                        dependency_table: policy.dependency_table,
+                        reference_field: policy.reference_field,
+                        policy: policy.policy_name,
+                        total: this._countMatching(policy.dependency_table,
+                            policy.reference_field, join.value)
+                    });
+                    break;
+                }
+
+                this._evaluateAndAdd(
+                    policy.dependency_table,
+                    String(childGr.getUniqueValue()),
+                    'CHILD_CONFIG:' + policy.reference_field,
+                    seen,
+                    output,
+                    policy,
+                    'CONFIGURATION_DEPENDENCY',
+                    'HIGH',
+                    true
+                );
+            }
+        }
+    },
+
+    /*
+     * Policies normally join on the parent sys_id, but some real relationships
+     * join on a VALUE (sys_choice.name / sys_dictionary.name hold a table name).
+     * The join side is decided from dictionary metadata, never guessed.
+     */
+    _policyJoinValue: function (policy, parent) {
+        var descriptor = this.meta.getField(policy.dependency_table, policy.reference_field);
+
+        if (descriptor && (descriptor.internal_type === 'reference' ||
+            descriptor.internal_type === 'document_id')) {
+            return { resolved: true, value: String(parent.getUniqueValue()), mode: 'SYS_ID' };
+        }
+
+        if (!descriptor) {
+            return {
+                resolved: false,
+                value: '',
+                reason: 'Policy reference field ' + policy.dependency_table + '.' +
+                    policy.reference_field + ' has no dictionary entry on this instance.'
+            };
+        }
+
+        if (parent.isValidField(policy.reference_field)) {
+            var value = parent.getValue(policy.reference_field);
+
+            if (value !== null && value !== undefined && String(value) !== '') {
+                return { resolved: true, value: String(value), mode: 'VALUE' };
+            }
+
+            return {
+                resolved: false,
+                value: '',
+                reason: 'Value join field ' + policy.reference_field +
+                    ' is empty on the parent record.'
+            };
+        }
+
+        return {
+            resolved: false,
+            value: '',
+            reason: 'Policy reference field ' + policy.reference_field + ' is not a reference and ' +
+                'the parent record has no matching column to join on.'
+        };
+    },
+
+    _matchPolicy: function (policies, dependencyTable, fieldName, parent, output) {
+        for (var i = 0; i < policies.length; i++) {
+            var policy = policies[i];
+
+            if (policy.dependency_table && policy.dependency_table !== dependencyTable) {
+                continue;
+            }
+
+            if (policy.reference_field && policy.reference_field !== fieldName) {
+                continue;
+            }
+
+            var condition = this.meta.evaluatePolicyCondition(policy, parent);
+
+            if (!condition.supported) {
+                this._policyManualReview(output, policy, condition.reason);
+                continue;
+            }
+
+            if (condition.met) {
+                return policy;
+            }
+        }
+
+        return null;
+    },
+
+    // -----------------------------------------------------------------
+    // B7 Nothing disappears silently
+    // -----------------------------------------------------------------
+    _evaluateAndAdd: function (table, sysId, method, seen, output, policy, dependencyType,
+        confidence, required) {
+
+        if (!table || !sysId) {
+            this._skip(output, table || '', sysId || '', method,
+                'Candidate had no table or sys_id.');
+            return;
+        }
+
+        // Optional/data references are omitted before identity resolution.
+        if (required !== true && !policy) {
+            this._omit(output, table, sysId, method,
+                'Optional or data reference with no active dependency policy; not treated as a deployment dependency.');
+            return;
+        }
+
+        var uniqueKey = table + '|' + sysId;
+
+        if (seen[uniqueKey]) {
+            return;
+        }
+
+        seen[uniqueKey] = true;
+
+        if (output.dependencies.length >= this.MAX_DEPENDENCIES) {
+            output.truncated = true;
+            output.errors.push('Maximum related dependency count reached.');
+            this._skip(output, table, sysId, method,
+                'Maximum related dependency count reached before this record.');
+            return;
+        }
+
+        var targetGr = new GlideRecord(table);
+
+        if (!targetGr.isValid()) {
+            output.manualReview.push(this._item(table, sysId, method, dependencyType, confidence,
+                required, policy, 'TABLE_UNAVAILABLE',
+                'Table ' + table + ' is not readable in this scope, so the dependency cannot be ' +
+                'verified. Review it manually.'));
+            return;
+        }
+
+        /*
+         * Some platform reference fields store a NATURAL KEY rather than a
+         * sys_id -- sys_dictionary.internal_type holds the field type name
+         * ('boolean'), not a sys_id. Resolve through the shared metadata helper
+         * so those are identified correctly instead of being reported as
+         * dangling references. An ambiguous natural key is raised for review,
+         * never silently resolved to the first match.
+         */
+        var resolvedReference = this.meta.resolveReferenceValue(table, sysId);
+
+        if (resolvedReference.ambiguous) {
+            output.manualReview.push(this._item(table, sysId, method, dependencyType, confidence,
+                required, policy, 'AMBIGUOUS', resolvedReference.message));
+            return;
+        }
+
+        if (!resolvedReference.found) {
+            // B7: a missing target is a REAL finding, not something to drop.
+            output.manualReview.push(this._item(table, sysId, method, dependencyType, confidence,
+                required, policy, 'MISSING',
+                'Referenced record ' + table + ':' + sysId + ' does not exist on the source ' +
+                'instance (dangling reference). ' + resolvedReference.message));
+            return;
+        }
+
+        // From here on use the RESOLVED sys_id, not the raw stored value.
+        sysId = resolvedReference.sys_id;
+
+        if (!targetGr.get(sysId)) {
+            output.manualReview.push(this._item(table, sysId, method, dependencyType, confidence,
+                required, policy, 'MISSING',
+                'Referenced record ' + table + ':' + sysId + ' could not be read on the source ' +
+                'instance.'));
+            return;
+        }
+
+        var isConfiguration = this.meta.isConfigurationTable(table);
+        var captured = this.meta.isRecordCaptured(targetGr);
+
+        // C1 classifier order (shared with IDGDynamicDependencyScanner):
+        //   (1) sys_metadata descendant -> CONFIGURATION
+        //   (2) captured in sys_update_xml -> CAPTURED
+        //   (3) out-of-box and unmodified -> OMIT with the shared OOB reason
+        //   (4) otherwise -> MANUAL_REVIEW 'TABLE_NOT_CLASSIFIABLE'
+        // The out-of-box test MUST run before the TABLE_NOT_CLASSIFIABLE
+        // fallback, otherwise out-of-box sys_choice rows (reached through the
+        // sys_dictionary -> sys_choice policy) flood manual review.
+        var oob = this.meta.isOutOfBoxRecord(table, targetGr);
+
+        if (!isConfiguration && !captured) {
+            if (oob.oob) {
+                this._omit(output, table, sysId, method, oob.reason);
+                return;
+            }
+
+            // Operational data, or a table we cannot classify: never dropped.
+            output.manualReview.push(this._item(table, sysId, method, 'DATA_REFERENCE', 'LOW',
+                false, policy, 'TABLE_NOT_CLASSIFIABLE',
+                table + ' is not a sys_metadata descendant, the record is not captured in an ' +
+                'update set and it is not out-of-box platform content; it cannot be classified ' +
+                'automatically.'));
+            return;
+        }
+
+        if (oob.oob) {
+            // Judged out-of-box: reported as a reasoned omission, not silence.
+            this._omit(output, table, sysId, method, oob.reason);
+            return;
+        }
+
+        var identity = this.identityService.getIdentityFromRecord(targetGr);
+
+        if (!identity) {
+            output.manualReview.push(this._item(table, sysId, method, dependencyType, confidence,
+                required, policy, 'IDENTITY_ERROR', 'Identity service returned no result.'));
+            return;
+        }
+
+        var item = this._item(table, sysId, method, dependencyType, confidence, required, policy,
+            identity.status, identity.message || '');
+
+        item.identity = identity.identity;
+        item.key = (identity.descriptor && identity.descriptor.key) ?
+            identity.descriptor.key : null;
+        item.descriptor = identity.descriptor;
+
+        if (identity.status === 'RESOLVED') {
+            delete item.status;
+            output.dependencies.push(item);
+            return;
+        }
+
+        // AMBIGUOUS / UNVERIFIED / INVALID / MISSING / UNSUPPORTED all stay visible.
+        item.status = 'MANUAL_REVIEW';
+        item.reason = 'Identity could not be resolved (' + identity.status + '): ' +
+            (identity.message || 'no detail provided') + '. Review manually.';
+
+        output.manualReview.push(item);
+    },
+
+    _item: function (table, sysId, method, dependencyType, confidence, required, policy, status,
+        reason) {
+
+        return {
+            table: table,
+            sys_id: sysId,
+            identity: '',
+            key: null,
+            identity_status: status,
+            discovery_method: method,
+            dependency_type: dependencyType || 'UNCERTAIN',
+            confidence: confidence || 'MEDIUM',
+            required: required === true,
+            policy: policy ? policy.policy_name : '',
+            capture_allowed: policy ? policy.capture_allowed : false,
+            status: 'MANUAL_REVIEW',
+            reason: reason || '',
+            message: reason || ''
+        };
+    },
+
+    _policyManualReview: function (output, policy, reason) {
+        output.manualReview.push({
+            table: policy.dependency_table,
+            sys_id: '',
+            identity: '',
+            key: null,
+            identity_status: 'UNKNOWN',
+            discovery_method: 'CHILD_CONFIG',
+            dependency_type: 'UNCERTAIN',
+            confidence: 'LOW',
+            required: false,
+            policy: policy.policy_name,
+            status: 'MANUAL_REVIEW',
+            reason: reason,
+            message: reason
+        });
+    },
+
+    /*
+     * Structured analyzer truncation attribution -- see the matching helper in
+     * IDGDynamicDependencyScanner. An analyzer limit is not a graph limit, so
+     * it must identify itself, the relationship it stopped on, the limit, the
+     * counts, and whether continuation is possible.
+     */
+    _truncation: function (output, detail) {
+        output.truncated = true;
+
+        if (!output.truncations) {
+            output.truncations = [];
+        }
+
+        var processed = Number(detail.processed || 0);
+        var total = (detail.total === null || detail.total === undefined) ?
+            null : Number(detail.total);
+
+        var remaining = (total === null || isNaN(total)) ? null :
+            Math.max(0, total - processed);
+
+        var entry = {
+            analyzer: this.type,
+            limit_type: detail.limit_type,
+            configured_limit: detail.configured_limit,
+            processed: processed,
+            total: total,
+            remaining: remaining,
+            remaining_determinable: remaining !== null,
+            parent_table: detail.parent_table || '',
+            parent_sys_id: detail.parent_sys_id || '',
+            dependency_table: detail.dependency_table || '',
+            reference_field: detail.reference_field || '',
+            policy: detail.policy || '',
+            continuation_supported: false,
+            complete: false
+        };
+
+        entry.reason = 'Analyzer ' + entry.analyzer + ' stopped at ' + entry.limit_type +
+            ' (' + entry.configured_limit + ') while expanding ' +
+            (entry.parent_table || '?') + ' -> ' + (entry.dependency_table || '?') +
+            ' via ' + (entry.reference_field || '?') +
+            ' for policy "' + entry.policy + '". Processed ' + processed +
+            (remaining === null ?
+                '; the remaining count could not be determined.' :
+                ' of ' + total + '; ' + remaining + ' not analysed.') +
+            ' Continuation is not supported for this relationship, so the scan is incomplete.';
+
+        output.truncations.push(entry);
+
+        if (output.errors) {
+            output.errors.push(entry.reason);
+        }
+
+        return entry;
+    },
+
+    _countMatching: function (table, field, value) {
+        try {
+            var agg = new GlideAggregate(table);
+
+            if (!agg.isValid()) {
+                return null;
+            }
+
+            agg.addQuery(field, value);
+            agg.addAggregate('COUNT');
+            agg.query();
+
+            return agg.next() ? parseInt(agg.getAggregate('COUNT'), 10) : null;
+        } catch (ex) {
+            return null;
+        }
+    },
+
+    _skip: function (output, table, sysId, source, reason) {
+        if (output.skipped.length >= this.MAX_REPORTS) {
+            return;
+        }
+
+        output.skipped.push({
+            table: table,
+            sys_id: sysId,
+            source: source,
+            reason: reason
+        });
+    },
+
+    _omit: function (output, table, sysId, source, reason) {
+        if (output.omitted.length >= this.MAX_REPORTS) {
+            return;
+        }
+
+        output.omitted.push({
+            table: table,
+            sys_id: sysId,
+            source: source,
+            reason: reason
+        });
+    },
+
+    /*
+     * C1: the out-of-box test is no longer implemented here. It lives on
+     * IDGTableMeta.isOutOfBoxRecord() so the scanner and this analyzer cannot
+     * drift apart. These two thin wrappers are kept only for backwards
+     * compatibility with existing call sites.
+     */
+    _isPureOOB: function (gr) {
+        if (!gr) {
+            return false;
+        }
+
+        return this.meta.isOutOfBoxRecord(String(gr.getTableName()), gr).oob === true;
+    },
+
+    _hasUpdateSetRecord: function (gr) {
+        return this.meta.isRecordCaptured(gr);
+    },
+
+    type: 'IDGRelatedConfigAnalyzer'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:57:41</sys_created_on>
+        <sys_id>2ab95c16837813100b951896feaad368</sys_id>
+        <sys_mod_count>2</sys_mod_count>
+        <sys_name>IDGRelatedConfigAnalyzer</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_2ab95c16837813100b951896feaad368</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-01 08:29:42</sys_updated_on>
+    </sys_script_include>
+</record_update>

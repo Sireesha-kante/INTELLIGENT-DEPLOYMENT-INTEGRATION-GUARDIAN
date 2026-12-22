@@ -1,0 +1,917 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGDecisionEngine</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Deployment decision rules: maps package/target/fingerprint/identity state onto a decision, a plain-English reason, a blocking flag and the finding-table choice values.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGDecisionEngine</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGDecisionEngine = Class.create();
+
+/*
+ * IDGDecisionEngine
+ *
+ * CONTRACT
+ *   decide(input) -> {
+ *     decision,            // one of DECISIONS below
+ *     reason,              // plain-English WHY, safe to render directly in the UI
+ *     required,            // is this dependency required for the deployment to work
+ *     confidence,          // HIGH | MEDIUM | LOW (echoed from discovery)
+ *     blocking,            // does this decision prevent a READY verdict
+ *     target_status,       // EXISTS | MISSING | AMBIGUOUS | INVALID | UNSUPPORTED | UNKNOWN
+ *     package_status,      // included | not_included | excluded
+ *     identity_status,     // echoed, so the UI can explain an unresolved identity
+ *     fingerprints_comparable,
+ *     remediation          // short next action, empty when none applies
+ *   }
+ *
+ *   summarise(decisions[], options) -> {counts, blocking_count, readiness, truncated}
+ *   toFindingRecommendation(decision) -> finding.recommendation choice value
+ *   toFindingDecision(decision)       -> finding.decision choice value
+ *   toFindingTargetStatus(status)     -> finding.target_status choice value
+ *   toFindingDiscoveryMethod(method)  -> finding.discovery_method choice value
+ *   toFindingConfidence(confidence)   -> finding.confidence choice value
+ *   toFindingPackageStatus(status)    -> finding.package_status choice value
+ *   normaliseDecision(decision)       -> canonical decision (TARGET_EXISTS_MATCH -> SATISFIED)
+ *
+ * DECISION VALUES (the documented contract -- all of them are supported):
+ *   ALREADY_INCLUDED, SATISFIED, TARGET_EXISTS_MATCH (accepted alias of
+ *   SATISFIED; decide() always emits SATISFIED), CAPTURE_REQUIRED,
+ *   TARGET_MISSING, CONFIGURATION_MISMATCH, MANUAL_REVIEW, AMBIGUOUS, UNKNOWN,
+ *   BLOCKED, EXCLUDED
+ *
+ * RULE ORDER (first match wins -- the order itself is part of the contract):
+ *    1. policy_excluded                                  -> EXCLUDED
+ *    2. identity_status !== RESOLVED                      -> AMBIGUOUS when the
+ *       status is AMBIGUOUS, otherwise MANUAL_REVIEW
+ *    3. in_package                                        -> ALREADY_INCLUDED
+ *    4. analyzer_error or truncated                       -> UNKNOWN (blocking)
+ *    5. target_status UNKNOWN                             -> UNKNOWN (blocking)
+ *    6. target_status AMBIGUOUS                           -> MANUAL_REVIEW (blocking)
+ *    7. target_status INVALID / UNSUPPORTED               -> MANUAL_REVIEW (blocking)
+ *    8. target_status MISSING                             -> CAPTURE_REQUIRED when
+ *       capture is allowed, otherwise BLOCKED (both blocking)
+ *    9. target_status EXISTS, a fingerprint is not CALCULATED -> MANUAL_REVIEW (blocking)
+ *   10. target_status EXISTS, fingerprints equal          -> SATISFIED
+ *   11. target_status EXISTS, fingerprints differ         -> CONFIGURATION_MISMATCH (blocking)
+ *   12. fallback                                          -> UNKNOWN (blocking)
+ *
+ * HONESTY RULES
+ *   - A fingerprint is only comparable across instances when its status is
+ *     CALCULATED (IDGFingerprintService contract). Anything else can never
+ *     produce SATISFIED.
+ *   - target_status UNKNOWN means "not verified". It is never upgraded to
+ *     EXISTS, and it always blocks a READY verdict.
+ *   - summarise() can never return 'ready' while anything is blocking,
+ *     truncated, unresolved or in manual review.
+ *
+ * SCOPE SAFETY
+ *   Pure decision logic: no GlideRecord, no GlideSystem, no metadata APIs, no
+ *   outbound calls. Every value is passed in by IDGScanOrchestrator, so this
+ *   class is safe in a scoped application and trivially testable.
+ */
+IDGDecisionEngine.prototype = {
+
+    initialize: function () {
+        this.DECISIONS = {
+            ALREADY_INCLUDED: 'ALREADY_INCLUDED',
+            SATISFIED: 'SATISFIED',
+            TARGET_EXISTS_MATCH: 'TARGET_EXISTS_MATCH',
+            CAPTURE_REQUIRED: 'CAPTURE_REQUIRED',
+            TARGET_MISSING: 'TARGET_MISSING',
+            CONFIGURATION_MISMATCH: 'CONFIGURATION_MISMATCH',
+            /*
+             * THREE-WAY OUTCOME: the dependency IS in the package, but the
+             * version frozen into the package is older than the current DEV
+             * record. Package membership alone is therefore NOT proof that the
+             * current configuration will be deployed -- it must be re-captured.
+             */
+            OUTDATED_CAPTURED_VERSION: 'OUTDATED_CAPTURED_VERSION',
+            MANUAL_REVIEW: 'MANUAL_REVIEW',
+            AMBIGUOUS: 'AMBIGUOUS',
+            UNKNOWN: 'UNKNOWN',
+            BLOCKED: 'BLOCKED',
+            EXCLUDED: 'EXCLUDED'
+        };
+
+        /*
+         * Package state, derived from the package fingerprint versus the
+         * current DEV fingerprint. LEGACY means the caller supplied no package
+         * fingerprint at all, in which case the engine behaves exactly as it
+         * did before the three-way model existed.
+         */
+        this.PACKAGE_STATES = {
+            NOT_IN_PACKAGE: 'NOT_IN_PACKAGE',
+            IN_PACKAGE_CURRENT: 'IN_PACKAGE_CURRENT',
+            IN_PACKAGE_OUTDATED: 'IN_PACKAGE_OUTDATED',
+            IN_PACKAGE_UNVERIFIABLE: 'IN_PACKAGE_UNVERIFIABLE',
+            IN_PACKAGE_LEGACY: 'IN_PACKAGE_LEGACY'
+        };
+
+        // Decisions that prevent a READY verdict.
+        this.BLOCKING_DECISIONS = {
+            CAPTURE_REQUIRED: true,
+            TARGET_MISSING: true,
+            CONFIGURATION_MISMATCH: true,
+            OUTDATED_CAPTURED_VERSION: true,
+            MANUAL_REVIEW: true,
+            AMBIGUOUS: true,
+            UNKNOWN: true,
+            BLOCKED: true
+        };
+
+        // decision -> x_2331182_intell_0_finding.recommendation choice value.
+        this.RECOMMENDATION_MAP = {
+            ALREADY_INCLUDED: 'included',
+            SATISFIED: 'satisfied',
+            TARGET_EXISTS_MATCH: 'satisfied',
+            CAPTURE_REQUIRED: 'capture_required',
+            TARGET_MISSING: 'capture_required',
+            CONFIGURATION_MISMATCH: 'capture_required',
+            /*
+             * Re-capture is the required action, so it maps onto the existing
+             * capture_required choice. No schema change is needed: the finding
+             * record keeps the full decision text in decision_reason, and
+             * package_fingerprint versus source_fingerprint shows WHY.
+             */
+            OUTDATED_CAPTURED_VERSION: 'capture_required',
+            MANUAL_REVIEW: 'manual_review',
+            AMBIGUOUS: 'manual_review',
+            UNKNOWN: 'manual_review',
+            BLOCKED: 'blocked',
+            EXCLUDED: 'not_required'
+        };
+
+        /*
+         * decision -> x_2331182_intell_0_finding.decision choice value.
+         * Every machine decision stays 'pending': choosing to capture or ignore
+         * is a HUMAN act recorded through the audit table, so the engine never
+         * pre-approves a capture.
+         */
+        this.FINDING_DECISION_MAP = {
+            ALREADY_INCLUDED: 'pending',
+            SATISFIED: 'pending',
+            TARGET_EXISTS_MATCH: 'pending',
+            CAPTURE_REQUIRED: 'pending',
+            TARGET_MISSING: 'pending',
+            CONFIGURATION_MISMATCH: 'pending',
+            OUTDATED_CAPTURED_VERSION: 'pending',
+            MANUAL_REVIEW: 'pending',
+            AMBIGUOUS: 'pending',
+            UNKNOWN: 'pending',
+            BLOCKED: 'pending',
+            EXCLUDED: 'pending'
+        };
+
+        this.TARGET_STATUS_MAP = {
+            EXISTS: 'exists',
+            MISSING: 'missing',
+            OUTDATED: 'outdated',
+            AMBIGUOUS: 'ambiguous',
+            INVALID: 'unknown',
+            UNSUPPORTED: 'unknown',
+            UNKNOWN: 'unknown'
+        };
+
+        this.CONFIDENCE_MAP = {
+            HIGH: 'high',
+            MEDIUM: 'medium',
+            LOW: 'low'
+        };
+    },
+
+    // =====================================================================
+    // decide
+    // =====================================================================
+    decide: function (input) {
+        var data = input || {};
+
+        var identityStatus = this._identityStatus(data);
+        var targetStatus = this._upper(data.target_status) || 'UNKNOWN';
+        var inPackage = data.in_package === true || data.in_package === 'true';
+        var packageStatus = this._packageStatus(data, inPackage);
+        var confidence = this._upper(data.confidence) || 'MEDIUM';
+        var captureAllowed = data.capture_allowed === true || data.capture_allowed === 'true';
+        var truncated = data.truncated === true || data.analysis_complete === false;
+        var analyzerError = this._text(data.analyzer_error);
+        var sourceStatus = this._upper(data.source_fingerprint_status);
+        var targetFingerprintStatus = this._upper(data.target_fingerprint_status);
+        var sourceFingerprint = this._text(data.source_fingerprint);
+        var targetFingerprint = this._text(data.target_fingerprint);
+        var declaredRequired = data.required === true || data.required === 'true';
+        var label = this._label(data);
+
+        /*
+         * VERSION COMPATIBILITY GATE (Phase 2)
+         *
+         * Two fingerprints are only comparable when they were produced by the
+         * same canonicalisation algorithm AND the same effective field-selection
+         * policy. Otherwise "equal" means different things on each side.
+         *
+         * BACKWARD COMPATIBLE BY DESIGN: absent is NOT incompatible. When either
+         * side does not declare a version the gate stays open and behaviour is
+         * exactly as before, so existing callers that pass only
+         * source_fingerprint_status / target_fingerprint_status are unaffected.
+         * Only two DECLARED, DIFFERING versions close it.
+         *
+         * IDGTargetVerificationService additionally reports the dedicated
+         * statuses INCOMPATIBLE_ALGORITHM / INCOMPATIBLE_POLICY, which are not
+         * 'CALCULATED' and therefore already fail the comparability test below.
+         */
+        var versionCheck = this._versionCompatibility(data);
+
+        this._versionState = versionCheck;
+
+        var comparable = sourceStatus === 'CALCULATED' && targetFingerprintStatus === 'CALCULATED' &&
+            sourceFingerprint !== '' && targetFingerprint !== '' &&
+            versionCheck.compatible === true;
+
+        // ---- 1. policy excluded -----------------------------------------
+        if (data.policy_excluded === true || data.policy_excluded === 'true') {
+            return this._result(this.DECISIONS.EXCLUDED, false, false,
+                label + ' is excluded by a dependency policy, so it is not required for this ' +
+                'deployment and no action is needed.',
+                targetStatus, 'excluded', identityStatus, confidence, comparable, '');
+        }
+
+        // ---- 2. identity not resolved -----------------------------------
+        if (identityStatus !== 'RESOLVED') {
+            if (identityStatus === 'AMBIGUOUS') {
+                return this._result(this.DECISIONS.AMBIGUOUS, declaredRequired, true,
+                    label + ' matches more than one record, so it cannot be identified reliably ' +
+                    'on the target instance. A person must confirm which record is meant before ' +
+                    'this deployment can be certified.',
+                    targetStatus, packageStatus, identityStatus, confidence, comparable,
+                    'Identify the correct record manually and capture it if required.');
+            }
+
+            return this._result(this.DECISIONS.MANUAL_REVIEW, declaredRequired, true,
+                label + ' could not be given a stable cross-instance identity (' +
+                identityStatus + '), so its state on the target cannot be checked ' +
+                'automatically. Review it manually.' +
+                (this._text(data.identity_message) ? ' Detail: ' +
+                    this._text(data.identity_message) : ''),
+                targetStatus, packageStatus, identityStatus, confidence, comparable,
+                'Review this record manually and decide whether it must be captured.');
+        }
+
+        // ---- 3. already in the package ----------------------------------
+        if (inPackage) {
+            /*
+             * THREE-WAY COMPARISON (current DEV vs captured package vs target).
+             *
+             * Package membership on its own is NOT proof that the current
+             * configuration will be deployed: the payload frozen into the
+             * update set may be older than the live DEV record.
+             */
+            var packageState = this._packageState(data, inPackage);
+
+            // The captured payload is older than the live DEV record.
+            if (packageState === this.PACKAGE_STATES.IN_PACKAGE_OUTDATED) {
+                return this._result(this.DECISIONS.OUTDATED_CAPTURED_VERSION, true, true,
+                    label + ' is in the update set, but the version captured in the package is ' +
+                    'OLDER than the current version on this instance, so deploying as-is would ' +
+                    'ship a stale copy. Re-capture it so the package picks up the current ' +
+                    'configuration.',
+                    targetStatus, 'included', identityStatus, confidence, comparable,
+                    'Re-capture this record into the update set to refresh the captured version.');
+            }
+
+            // In the package, but the captured payload could not be verified.
+            if (packageState === this.PACKAGE_STATES.IN_PACKAGE_UNVERIFIABLE) {
+                return this._result(this.DECISIONS.MANUAL_REVIEW, true, true,
+                    label + ' is in the update set, but the captured payload could not be ' +
+                    'fingerprinted' + (this._text(data.package_fingerprint_message) ?
+                        ' (' + this._text(data.package_fingerprint_message) + ')' : '') +
+                    ', so it cannot be proven that the package holds the current version. ' +
+                    'Confirm the captured copy manually.',
+                    targetStatus, 'included', identityStatus, confidence, comparable,
+                    'Compare the captured payload against the current record manually.');
+            }
+
+            /*
+             * The package holds the CURRENT version. The target state is still
+             * reported, because it tells the developer what the deployment will
+             * do -- but none of these block readiness, since the package
+             * already carries the correct configuration.
+             */
+            if (packageState === this.PACKAGE_STATES.IN_PACKAGE_CURRENT) {
+
+                if (targetStatus === 'MISSING') {
+                    return this._result(this.DECISIONS.TARGET_MISSING, true, false,
+                        label + ' does not exist on the target yet, but the current version is ' +
+                        'captured in this package, so the deployment will create it. No separate ' +
+                        'capture is required.',
+                        'MISSING', 'included', identityStatus, confidence, comparable, '');
+                }
+
+                if (targetStatus === 'EXISTS' && comparable &&
+                    sourceFingerprint !== targetFingerprint) {
+
+                    return this._result(this.DECISIONS.CONFIGURATION_MISMATCH, true, false,
+                        label + ' differs on the target today, but the current version is ' +
+                        'captured in this package, so deploying it will bring the target into ' +
+                        'line. No separate capture is required.',
+                        'EXISTS', 'included', identityStatus, confidence, comparable, '');
+                }
+
+                return this._result(this.DECISIONS.ALREADY_INCLUDED, false, false,
+                    label + ' is captured in this package at its current version' +
+                    (targetStatus === 'EXISTS' && comparable ?
+                        ' and already matches the target' :
+                        (targetStatus === 'UNKNOWN' ?
+                            ', though its state on the target was not verified' : '')) +
+                    ', so it travels with the deployment and needs no separate action.',
+                    targetStatus, 'included', identityStatus, confidence, comparable, '');
+            }
+
+            /*
+             * IN_PACKAGE_LEGACY: no package fingerprint was supplied, so the
+             * engine cannot reason about the captured version. Behaviour is
+             * EXACTLY as before the three-way model, which keeps every existing
+             * caller and the recorded baseline suite working unchanged.
+             */
+            return this._result(this.DECISIONS.ALREADY_INCLUDED, false, false,
+                label + ' is already captured in the update set package being deployed, so it ' +
+                'travels with the deployment and needs no separate action.',
+                targetStatus, 'included', identityStatus, confidence, comparable, '');
+        }
+
+        // ---- 4. analysis incomplete -------------------------------------
+        if (analyzerError || truncated) {
+            return this._result(this.DECISIONS.UNKNOWN, declaredRequired, true,
+                'The dependency analysis for ' + label + ' did not complete' +
+                (analyzerError ? ' (' + analyzerError + ')' : ' because a safety limit was ' +
+                    'reached') + ', so its state cannot be certified. Treat the result as ' +
+                'incomplete and re-run or narrow the scan.',
+                targetStatus, packageStatus, identityStatus, confidence, comparable,
+                'Re-run the scan on a smaller package, or review this dependency manually.');
+        }
+
+/*
+ * PACKAGE-ONLY MODE
+ * No target selected means target existence is unknown.
+ * Package membership is still checked independently.
+ */
+if (targetStatus === 'UNKNOWN' &&
+    data.target_environment_selected !== true &&
+    data.target_environment_selected !== 'true') {
+
+    if (declaredRequired) {
+        return this._result(
+            this.DECISIONS.CAPTURE_REQUIRED,
+            true,
+            true,
+            label + ' is a required dependency but is not included in the selected ' +
+            'Update Set package. No target was selected, so target existence was not ' +
+            'checked. Capture this dependency before promotion.',
+            'UNKNOWN',
+            packageStatus,
+            identityStatus,
+            confidence,
+            comparable,
+            'Capture this dependency into the selected Update Set. Target state was not checked.'
+        );
+    }
+
+    return this._result(
+        this.DECISIONS.MANUAL_REVIEW,
+        false,
+        true,
+        label + ' is not included in the selected package, but the dependency is not ' +
+        'marked as required. Confirm whether it is needed before promotion.',
+        'UNKNOWN',
+        packageStatus,
+        identityStatus,
+        confidence,
+        comparable,
+        'Confirm whether this relationship is required.'
+    );
+}
+
+        // ---- 5. target state not verified -------------------------------
+        if (targetStatus === 'UNKNOWN') {
+            return this._result(this.DECISIONS.UNKNOWN, declaredRequired, true,
+                'The state of ' + label + ' on the target instance was not verified' +
+                (this._text(data.target_message) ? ' (' + this._text(data.target_message) + ')' :
+                    ' because no target environment was selected or verification failed') +
+                ', so it is reported as unknown rather than assumed present.',
+                'UNKNOWN', packageStatus, identityStatus, confidence, comparable,
+                'Select a reachable target environment and re-run the scan.');
+        }
+
+        // ---- 6. ambiguous on the target ---------------------------------
+        if (targetStatus === 'AMBIGUOUS') {
+            return this._result(this.DECISIONS.MANUAL_REVIEW, declaredRequired, true,
+                label + ' matches more than one record on the target instance, so it is not ' +
+                'possible to tell automatically whether the right one is present. A person ' +
+                'must check the target.',
+                targetStatus, packageStatus, identityStatus, confidence, comparable,
+                'Inspect the matching records on the target and resolve the duplication.');
+        }
+
+        // ---- 7. access denied on the target -----------------------------
+        if (targetStatus === 'ACCESS_DENIED') {
+            return this._result(this.DECISIONS.MANUAL_REVIEW, declaredRequired, true,
+                label + ' could not be verified because the target rejected the verification ' +
+                'request with ACCESS_DENIED. Check the target integration user, role, API ' +
+                'access and OAuth scope; IDG will not assume the record is missing.',
+                targetStatus, packageStatus, identityStatus, confidence, comparable,
+                'Correct target API authorization and run the analysis again.');
+        }
+
+        // ---- 8. invalid / unsupported on the target ---------------------
+        if (targetStatus === 'INVALID' || targetStatus === 'UNSUPPORTED') {
+            return this._result(this.DECISIONS.MANUAL_REVIEW, declaredRequired, true,
+                label + ' cannot be checked on the target instance (' + targetStatus.toLowerCase() +
+                '), usually because the table or record type is not supported by the ' +
+                'verification contract. Review it manually before deploying.',
+                targetStatus, packageStatus, identityStatus, confidence, comparable,
+                'Verify this record on the target manually.');
+        }
+
+        // ---- 8. missing on the target -----------------------------------
+        if (targetStatus === 'MISSING') {
+            if (captureAllowed) {
+                return this._result(this.DECISIONS.CAPTURE_REQUIRED, true, true,
+                    label + ' does not exist on the target instance, so the deployment would ' +
+                    'break unless it is captured. Capture it into an update set and ship it ' +
+                    'with this deployment.',
+                    'MISSING', packageStatus, identityStatus, confidence, comparable,
+                    'Capture this record into the destination update set.');
+            }
+
+            return this._result(this.DECISIONS.BLOCKED, true, true,
+                label + ' is missing on the target instance and capture is not allowed for this ' +
+                'environment or policy, so the deployment cannot be made safe automatically. ' +
+                'It must be fixed manually before deploying.',
+                'MISSING', packageStatus, identityStatus, confidence, comparable,
+                'Ask an administrator to allow capture, or move this record manually.');
+        }
+
+        if (targetStatus === 'EXISTS') {
+            // ---- 9. exists but not provably equivalent ------------------
+            if (!comparable) {
+                return this._result(this.DECISIONS.MANUAL_REVIEW, declaredRequired, true,
+                    label + ' exists on the target instance, but the two copies could not be ' +
+                    'compared reliably (source fingerprint ' +
+                    (sourceStatus || 'MISSING') + ', target fingerprint ' +
+                    (targetFingerprintStatus || 'MISSING') + '), so equivalence cannot be ' +
+                    'proven. Compare the records manually.',
+                    'EXISTS', packageStatus, identityStatus, confidence, comparable,
+                    'Compare the source and target copies manually.');
+            }
+
+            // ---- 10. exists and identical -------------------------------
+            if (sourceFingerprint === targetFingerprint) {
+                return this._result(this.DECISIONS.SATISFIED, false, false,
+                    label + ' already exists on the target instance and its configuration ' +
+                    'fingerprint matches the source exactly, so nothing needs to be deployed ' +
+                    'for it.',
+                    'EXISTS', packageStatus, identityStatus, confidence, comparable, '');
+            }
+
+            // ---- 11. exists but different -------------------------------
+            return this._result(this.DECISIONS.CONFIGURATION_MISMATCH, true, true,
+                label + ' exists on the target instance but its configuration differs from the ' +
+                'source, so deploying without it would leave the target on an older version. ' +
+                (captureAllowed ?
+                    'Capture the source version into an update set and ship it with this ' +
+                    'deployment.' :
+                    'Capture is not allowed for this environment or policy, so the difference ' +
+                    'has to be reconciled manually before deploying.'),
+                'EXISTS', packageStatus, identityStatus, confidence, comparable,
+                captureAllowed ? 'Capture this record into the destination update set.' :
+                    'Reconcile the difference manually before deploying.');
+        }
+
+        // ---- 12. fallback ------------------------------------------------
+        return this._result(this.DECISIONS.UNKNOWN, declaredRequired, true,
+            'The state of ' + label + ' could not be determined (target status "' +
+            targetStatus + '" is not recognised), so it is reported as unknown rather than ' +
+            'assumed safe.',
+            targetStatus, packageStatus, identityStatus, confidence, comparable,
+            'Review this dependency manually.');
+    },
+
+    // =====================================================================
+    // summarise
+    // =====================================================================
+    /*
+     * summarise(decisions[], options) where each entry is either a decide()
+     * result or a plain decision string. options.truncated / options.
+     * analysis_complete force the warning floor even when every decision looks
+     * clean.
+     */
+    summarise: function (decisions, options) {
+        var list = decisions || [];
+        var opts = options || {};
+
+        var summary = {
+            counts: {},
+            total: 0,
+            blocking_count: 0,
+            readiness: 'unknown',
+            truncated: opts.truncated === true || opts.analysis_complete === false
+        };
+
+        var hasBlocked = false;
+        var hasAction = false;
+        var hasWarning = false;
+
+        for (var i = 0; i < list.length; i++) {
+            var entry = list[i];
+            var decision;
+            var blocking;
+
+            if (entry && typeof entry === 'object') {
+                decision = this.normaliseDecision(entry.decision);
+                blocking = entry.blocking === true;
+            } else {
+                decision = this.normaliseDecision(entry);
+                blocking = this.BLOCKING_DECISIONS[decision] === true;
+            }
+
+            if (!decision) {
+                decision = this.DECISIONS.UNKNOWN;
+                blocking = true;
+            }
+
+            summary.total++;
+            summary.counts[decision] = (summary.counts[decision] || 0) + 1;
+
+            if (blocking) {
+                summary.blocking_count++;
+            }
+
+            if (decision === this.DECISIONS.BLOCKED) {
+                hasBlocked = true;
+            } else if (decision === this.DECISIONS.CAPTURE_REQUIRED ||
+                decision === this.DECISIONS.TARGET_MISSING ||
+                decision === this.DECISIONS.CONFIGURATION_MISMATCH ||
+                /*
+                 * A stale captured version is an ACTIONABLE deployment problem,
+                 * not a warning: the developer must re-capture the record
+                 * before promoting, otherwise the deployment ships an old copy.
+                 */
+                decision === this.DECISIONS.OUTDATED_CAPTURED_VERSION) {
+
+                /*
+                 * Respect an explicit blocking:false. Under the three-way model
+                 * a dependency can be TARGET_MISSING or CONFIGURATION_MISMATCH
+                 * while the package already carries the CURRENT version -- the
+                 * deployment itself resolves it, so no developer action is
+                 * required and it must not force an action_required verdict.
+                 * An entry with no blocking flag (legacy caller) still counts
+                 * as actionable.
+                 */
+                if (entry.blocking === false) {
+                    hasWarning = true;
+                } else {
+                    hasAction = true;
+                }
+            } else if (decision === this.DECISIONS.MANUAL_REVIEW ||
+                decision === this.DECISIONS.UNKNOWN ||
+                decision === this.DECISIONS.AMBIGUOUS) {
+                hasWarning = true;
+            }
+        }
+
+        if (hasBlocked) {
+            summary.readiness = 'blocked';
+        } else if (hasAction) {
+            summary.readiness = 'action_required';
+        } else if (hasWarning || summary.truncated || summary.blocking_count > 0) {
+            summary.readiness = 'ready_with_warnings';
+        } else {
+            summary.readiness = 'ready';
+        }
+
+        return summary;
+    },
+
+    // =====================================================================
+    // finding-table choice mappers (the finding table is NEVER modified)
+    // =====================================================================
+    normaliseDecision: function (decision) {
+        var value = this._upper(decision);
+
+        if (!value) {
+            return '';
+        }
+
+        if (value === this.DECISIONS.TARGET_EXISTS_MATCH) {
+            return this.DECISIONS.SATISFIED;
+        }
+
+        if (!this.DECISIONS.hasOwnProperty(value)) {
+            return this.DECISIONS.UNKNOWN;
+        }
+
+        return value;
+    },
+
+    isBlockingDecision: function (decision) {
+        return this.BLOCKING_DECISIONS[this.normaliseDecision(decision)] === true;
+    },
+
+    toFindingRecommendation: function (decision) {
+        var value = this._upper(decision);
+
+        if (this.RECOMMENDATION_MAP.hasOwnProperty(value)) {
+            return this.RECOMMENDATION_MAP[value];
+        }
+
+        // Unknown decision names must never masquerade as satisfied.
+        return 'manual_review';
+    },
+
+    toFindingDecision: function (decision) {
+        var value = this._upper(decision);
+
+        if (this.FINDING_DECISION_MAP.hasOwnProperty(value)) {
+            return this.FINDING_DECISION_MAP[value];
+        }
+
+        return 'pending';
+    },
+
+    toFindingTargetStatus: function (status) {
+        var value = this._upper(status);
+
+        if (this.TARGET_STATUS_MAP.hasOwnProperty(value)) {
+            return this.TARGET_STATUS_MAP[value];
+        }
+
+        return 'unknown';
+    },
+
+    /*
+     * A CONFIGURATION_MISMATCH is reported as target_status 'outdated' on the
+     * finding, because that is what the table's choice list calls it.
+     */
+    toFindingTargetStatusForDecision: function (decision, status) {
+        if (this.normaliseDecision(decision) === this.DECISIONS.CONFIGURATION_MISMATCH) {
+            return 'outdated';
+        }
+
+        return this.toFindingTargetStatus(status);
+    },
+
+    toFindingConfidence: function (confidence) {
+        var value = this._upper(confidence);
+
+        if (this.CONFIDENCE_MAP.hasOwnProperty(value)) {
+            return this.CONFIDENCE_MAP[value];
+        }
+
+        return 'low';
+    },
+
+    toFindingPackageStatus: function (status) {
+        var value = String(status === null || status === undefined ? '' : status).toLowerCase();
+
+        if (value === 'included' || value === 'not_included' || value === 'excluded') {
+            return value;
+        }
+
+        return 'not_included';
+    },
+
+    /*
+     * Discovery methods arrive from the analyzers as upper-case descriptive
+     * strings ('SCRIPT_REFERENCE', 'DIRECT_REFERENCE:field', 'CHILD_CONFIG:x',
+     * 'POLICY_RELATED_CONFIG', ...). The finding table only accepts four
+     * values, so the mapping is by keyword, with 'reference' as the neutral
+     * default (never a silently wrong 'special_handler').
+     */
+    toFindingDiscoveryMethod: function (method) {
+        var value = this._upper(method);
+
+        if (!value) {
+            return 'reference';
+        }
+
+        if (value.indexOf('SPECIAL') !== -1 || value.indexOf('HANDLER') !== -1) {
+            return 'special_handler';
+        }
+
+        if (value.indexOf('SCRIPT') !== -1 || value.indexOf('GLIDEAJAX') !== -1) {
+            return 'script';
+        }
+
+        if (value.indexOf('RELATED') !== -1 || value.indexOf('CHILD') !== -1 ||
+            value.indexOf('CHOICE') !== -1 || value.indexOf('POLICY') !== -1) {
+            return 'related_config';
+        }
+
+        if (value.indexOf('REFERENCE') !== -1 || value.indexOf('DOCUMENT_ID') !== -1 ||
+            value.indexOf('ROOT') !== -1) {
+            return 'reference';
+        }
+
+        return 'reference';
+    },
+
+    // =====================================================================
+    // internals
+    // =====================================================================
+    _result: function (decision, required, blocking, reason, targetStatus, packageStatus,
+        identityStatus, confidence, comparable, remediation) {
+
+        return {
+            decision: decision,
+            reason: reason,
+            required: required === true,
+            confidence: confidence || 'MEDIUM',
+            blocking: blocking === true,
+            target_status: targetStatus || 'UNKNOWN',
+            package_status: packageStatus || 'not_included',
+            identity_status: identityStatus || 'UNVERIFIED',
+            fingerprints_comparable: comparable === true,
+            remediation: remediation || '',
+            /*
+             * Set by decide() immediately before the rule chain runs. decide()
+             * is synchronous and calls _result exactly once, so this always
+             * describes the decision being returned.
+             */
+            version_compatible: !this._versionState || this._versionState.compatible !== false,
+            version_mismatch: (this._versionState && this._versionState.mismatch) || ''
+        };
+    },
+
+    /*
+     * Compare the declared fingerprint algorithm / policy versions of the two
+     * sides. Absent on either side -> compatible (legacy callers), so this can
+     * never turn a previously-working comparison into a failure.
+     */
+    _versionCompatibility: function (data) {
+        var output = { compatible: true, mismatch: '' };
+
+        var sourceAlgorithm = this._text(data.source_algorithm_version);
+        var targetAlgorithm = this._text(data.target_algorithm_version);
+        var sourcePolicy = this._text(data.source_policy_version);
+        var targetPolicy = this._text(data.target_policy_version);
+
+        if (sourceAlgorithm && targetAlgorithm && sourceAlgorithm !== targetAlgorithm) {
+            output.compatible = false;
+            output.mismatch = 'fingerprint algorithm version ' + sourceAlgorithm +
+                ' (source) versus ' + targetAlgorithm + ' (target)';
+
+            return output;
+        }
+
+        if (sourcePolicy && targetPolicy && sourcePolicy !== targetPolicy) {
+            output.compatible = false;
+            output.mismatch = 'fingerprint policy version ' + sourcePolicy +
+                ' (source) versus ' + targetPolicy + ' (target)';
+
+            return output;
+        }
+
+        var declaredStatus = this._upper(data.target_fingerprint_status);
+
+        if (declaredStatus === 'INCOMPATIBLE_ALGORITHM' || declaredStatus === 'INCOMPATIBLE_POLICY') {
+            output.compatible = false;
+            output.mismatch = 'target reported ' + declaredStatus;
+        }
+
+        return output;
+    },
+
+    _identityStatus: function (data) {
+        var status = this._upper(data.identity_status);
+
+        if (status) {
+            return status;
+        }
+
+        // No status supplied: only claim RESOLVED when an identity string
+        // actually exists, otherwise degrade to manual review.
+        return this._text(data.identity) ? 'RESOLVED' : 'UNVERIFIED';
+    },
+
+    /*
+     * Classify the CAPTURED version against the CURRENT DEV version.
+     *
+     * Returns one of PACKAGE_STATES. The guiding rule is that uncertainty is
+     * never resolved in favour of "fine": if the captured payload cannot be
+     * compared, the answer is IN_PACKAGE_UNVERIFIABLE, never
+     * IN_PACKAGE_CURRENT.
+     *
+     * Backward compatibility: when no package fingerprint is supplied at all,
+     * IN_PACKAGE_LEGACY is returned and the caller keeps its original
+     * behaviour.
+     */
+    _packageState: function (data, inPackage) {
+        if (!inPackage) {
+            return this.PACKAGE_STATES.NOT_IN_PACKAGE;
+        }
+
+        var packageFingerprint = this._text(data.package_fingerprint);
+        var packageStatus = this._upper(data.package_fingerprint_status);
+        var sourceFingerprint = this._text(data.source_fingerprint);
+        var sourceStatus = this._upper(data.source_fingerprint_status);
+
+        // Nothing supplied -> legacy caller, behave exactly as before.
+        if (!packageFingerprint && !packageStatus) {
+            return this.PACKAGE_STATES.IN_PACKAGE_LEGACY;
+        }
+
+        // Supplied but not comparable on either side.
+        if (packageStatus !== 'CALCULATED' || sourceStatus !== 'CALCULATED' ||
+            !packageFingerprint || !sourceFingerprint) {
+            return this.PACKAGE_STATES.IN_PACKAGE_UNVERIFIABLE;
+        }
+
+        // Fingerprint versions must also agree before equality means anything.
+        var versions = this._versionCompatibility({
+            source_algorithm_version: data.source_algorithm_version,
+            target_algorithm_version: data.package_algorithm_version,
+            source_policy_version: data.source_policy_version,
+            target_policy_version: data.package_policy_version
+        });
+
+        if (versions.compatible === false) {
+            return this.PACKAGE_STATES.IN_PACKAGE_UNVERIFIABLE;
+        }
+
+        return packageFingerprint === sourceFingerprint ?
+            this.PACKAGE_STATES.IN_PACKAGE_CURRENT :
+            this.PACKAGE_STATES.IN_PACKAGE_OUTDATED;
+    },
+
+    _packageStatus: function (data, inPackage) {
+        var given = String(data.package_status === null || data.package_status === undefined ?
+            '' : data.package_status).toLowerCase();
+
+        if (given === 'included' || given === 'not_included' || given === 'excluded') {
+            return given;
+        }
+
+        return inPackage ? 'included' : 'not_included';
+    },
+
+    /*
+     * Human label for the reason sentence. Never includes a raw sys_id only.
+     */
+    _label: function (data) {
+        var name = this._text(data.name) || this._text(data.dependency_name);
+        var table = this._text(data.table);
+        var identity = this._text(data.identity);
+
+        if (name && table) {
+            return name + ' (' + table + ')';
+        }
+
+        if (name) {
+            return name;
+        }
+
+        if (identity) {
+            return identity;
+        }
+
+        if (table) {
+            return 'The ' + table + ' record';
+        }
+
+        return 'This dependency';
+    },
+
+    _upper: function (value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        return String(value).trim().toUpperCase();
+    },
+
+    _text: function (value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        return String(value).trim();
+    },
+
+    type: 'IDGDecisionEngine'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-02 10:06:12</sys_created_on>
+        <sys_id>deda62b1e59c402d8041b4bd451c6b8a</sys_id>
+        <sys_mod_count>1</sys_mod_count>
+        <sys_name>IDGDecisionEngine</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_deda62b1e59c402d8041b4bd451c6b8a</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-10 16:37:47</sys_updated_on>
+    </sys_script_include>
+</record_update>

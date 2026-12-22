@@ -1,0 +1,552 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGFingerprintPolicyService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Metadata-driven selection of configuration-significant fields for fingerprinting.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGFingerprintPolicyService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGFingerprintPolicyService = Class.create();
+
+/*
+ * IDGFingerprintPolicyService
+ *
+ * Decides WHICH columns of a table are CONFIGURATION SIGNIFICANT and therefore
+ * belong in a fingerprint. The decision is driven by sys_dictionary metadata
+ * (via IDGTableMeta) -- there is deliberately NO hardcoded universal table list.
+ *
+ * Excluded, with a reason recorded for every exclusion:
+ *   identifier   : sys_id
+ *   audit        : sys_created_on/by, sys_updated_on/by, sys_mod_count
+ *   instance     : sys_package, sys_scope, sys_policy, sys_class_name,
+ *                  sys_domain, sys_domain_path, sys_overrides,
+ *                  sys_update_name, sys_update_version, sys_customer_update,
+ *                  sys_replace_on_upgrade, sys_tags
+ *   derived      : sys_name, sys_meta (maintained by the platform)
+ *   inactive     : any dictionary entry with active = false
+ *   virtual      : calculated columns (not stored configuration)
+ *   non_persisted: collection / action-list / journal / tag column types
+ *   binary       : audio, image, video column types
+ *
+ * Reference columns are KEPT: IDGFingerprintService substitutes the referenced
+ * record's logical identity for the raw sys_id, so the canonical form stays
+ * comparable across instances.
+ *
+ * Order / sequence columns are deliberately NOT excluded. On platform tables
+ * (`order` on sys_ui_policy, sys_script, item_option_new, ...) the order IS real
+ * configuration and dropping it would hide genuine differences. Only fields
+ * proven volatile (the audit/instance columns above) are removed.
+ *
+ * =====================  EXTENSION POINT (no code change)  =====================
+ * Per-table overrides can be layered in two ways:
+ *
+ * 1. Runtime / programmatic:
+ *        var p = new IDGFingerprintPolicyService();
+ *        p.registerOverride('sys_script', { exclude: ['order'], include: [] });
+ *    Overrides apply to the table and to any descendant that inherits from it.
+ *
+ * 2. Data driven, from the IDG policy table (x_2331182_intell_0_policy) using
+ *    the columns that already exist today -- no schema change required:
+ *        parent_table       = table the override applies to
+ *        reference_field    = the column name to override
+ *        required_condition = 'fingerprint_exclude' or 'fingerprint_include'
+ *        active             = true
+ *    `fingerprint_exclude` removes a column from the fingerprint,
+ *    `fingerprint_include` forces a column back in (it wins over the built-in
+ *    exclusion list, except for sys_id which can never be fingerprinted).
+ *    Policy rows are read defensively: a missing table or column simply yields
+ *    no overrides.
+ * ==============================================================================
+ *
+ * ========================  POLICY VERSIONING (Phase 2)  =======================
+ * POLICY_VERSION identifies the FIELD-SELECTION POLICY -- which columns of a
+ * table are considered configuration significant.
+ *
+ *   >>> BUMP POLICY_VERSION WHENEVER ANY OF THESE CHANGE <<<
+ *       - EXCLUDED_FIELDS (adding or removing an exclusion)
+ *       - EXCLUDED_TYPES
+ *       - the exclusion ORDER / precedence in _exclusionReason
+ *       - the meaning of an override mode (POLICY_EXCLUDE / POLICY_INCLUDE)
+ *   A fingerprint is only comparable with another fingerprint produced under the
+ *   SAME policy version. Changing field selection without bumping this version
+ *   makes two instances silently disagree about what "equal" means.
+ *
+ * EFFECTIVE policy version (the measured divergence risk):
+ *   Overrides are DATA DRIVEN (policy rows + registerOverride), so two instances
+ *   running identical code can still select different fields. POLICY_VERSION
+ *   alone therefore cannot prove comparability. getFingerprintFields() returns
+ *   `policy_version` = the EFFECTIVE version:
+ *       no overrides applied -> POLICY_VERSION                  (e.g. '1.0.0')
+ *       overrides applied    -> POLICY_VERSION + '+ovr.' + d    (e.g. '1.0.0+ovr.3f2a19c4')
+ *   where d is a short deterministic FNV-1a digest of the applied override rows
+ *   ('table|field|mode', de-duplicated and sorted). Identical override sets on
+ *   DEV and the target therefore produce an identical effective version, and any
+ *   difference is detected instead of silently tolerated.
+ *
+ *   The digest is computed with a LOCAL pure-JS hash on purpose: this class must
+ *   not depend on IDGFingerprintService (which depends on this class), and
+ *   GlideDigest is not a native scoped API.
+ * ==============================================================================
+ */
+IDGFingerprintPolicyService.prototype = {
+
+    initialize: function () {
+        this.meta = new IDGTableMeta();
+
+        /*
+         * Field-selection policy version. See the POLICY VERSIONING block in the
+         * class comment: adding or removing an exclusion, or changing override
+         * semantics, MUST bump this.
+         */
+        this.POLICY_VERSION = '1.0.0';
+        this.OVERRIDE_VERSION_PREFIX = '+ovr.';
+
+        this.EXCLUDED_FIELDS = {
+            sys_id: 'identifier',
+            sys_created_on: 'audit',
+            sys_created_by: 'audit',
+            sys_updated_on: 'audit',
+            sys_updated_by: 'audit',
+            sys_mod_count: 'audit',
+            sys_created: 'audit',
+            sys_updated: 'audit',
+            sys_tags: 'instance',
+            sys_package: 'instance',
+            sys_scope: 'instance',
+            sys_class_name: 'instance',
+            sys_policy: 'instance',
+            sys_domain: 'instance',
+            sys_domain_path: 'instance',
+            sys_overrides: 'instance',
+            sys_update_name: 'instance',
+            sys_update_version: 'instance',
+            sys_customer_update: 'instance',
+            sys_replace_on_upgrade: 'instance',
+            sys_name: 'derived',
+            sys_meta: 'derived'
+        };
+
+        this.EXCLUDED_TYPES = {
+            collection: 'non_persisted',
+            glide_action_list: 'non_persisted',
+            journal_input: 'non_persisted',
+            journal_list: 'non_persisted',
+            related_tags: 'non_persisted',
+            audio: 'binary',
+            image: 'binary',
+            video: 'binary'
+        };
+
+        // Documented extension point -- see the class comment.
+        this.TABLE_OVERRIDES = {};
+
+        this.POLICY_TABLE = 'x_2331182_intell_0_policy';
+        this.POLICY_EXCLUDE = 'fingerprint_exclude';
+        this.POLICY_INCLUDE = 'fingerprint_include';
+        this.MAX_POLICY_ROWS = 200;
+
+        this._overrideCache = {};
+        this.errors = [];
+    },
+
+    /*
+     * Register a per-table override at runtime.
+     * override = { exclude: ['field', ...], include: ['field', ...] }
+     */
+    registerOverride: function (table, override) {
+        var name = this._clean(table);
+
+        if (!name || !override) {
+            return false;
+        }
+
+        var current = this.TABLE_OVERRIDES[name] || { exclude: [], include: [] };
+
+        current.exclude = (current.exclude || []).concat(override.exclude || []);
+        current.include = (current.include || []).concat(override.include || []);
+
+        this.TABLE_OVERRIDES[name] = current;
+        this._overrideCache = {};
+
+        return true;
+    },
+
+    /*
+     * -> { table, fields: [{ element, internal_type, reference }],
+     *      excluded: [{ element, reason }], errors: [],
+     *      policy_version }            <- additive (Phase 2)
+     *
+     * `policy_version` is the EFFECTIVE policy version: POLICY_VERSION on its
+     * own when no data-driven override was applied, otherwise POLICY_VERSION
+     * plus a deterministic digest of the applied overrides. See the class
+     * comment. Existing keys are unchanged.
+     */
+    getFingerprintFields: function (table) {
+        var name = this._clean(table);
+
+        var output = {
+            table: name,
+            fields: [],
+            excluded: [],
+            errors: [],
+            policy_version: this.POLICY_VERSION
+        };
+
+        if (!name) {
+            output.errors.push('Table is required.');
+            return output;
+        }
+
+        var fields = this.meta.getFields(name);
+
+        if (this.meta.errors.length) {
+            output.errors = output.errors.concat(this.meta.errors);
+        }
+
+        if (!fields.length) {
+            output.errors.push('No dictionary metadata available for ' + name + '.');
+            return output;
+        }
+
+        var overrides = this._getOverrides(name);
+
+        // Effective version MUST reflect the data-driven overrides that were
+        // actually applied, otherwise DEV and the target can diverge silently.
+        output.policy_version = this._effectivePolicyVersion(overrides);
+
+        if (this.errors.length) {
+            output.errors = output.errors.concat(this.errors);
+        }
+
+        for (var i = 0; i < fields.length; i++) {
+            var descriptor = fields[i];
+            var reason = this._exclusionReason(descriptor, overrides);
+
+            if (reason) {
+                output.excluded.push({ element: descriptor.element, reason: reason });
+                continue;
+            }
+
+            output.fields.push({
+                element: descriptor.element,
+                internal_type: descriptor.internal_type,
+                reference: descriptor.reference
+            });
+        }
+
+        // Deterministic ordering, independent of database result order.
+        output.fields.sort(this._byElement);
+        output.excluded.sort(this._byElement);
+
+        return output;
+    },
+
+    /*
+     * true when a column must never influence a fingerprint.
+     * Unknown columns are treated as volatile: they cannot be proven stable.
+     */
+    isVolatile: function (table, element) {
+        var field = this._clean(element);
+
+        if (!field) {
+            return true;
+        }
+
+        var name = this._clean(table);
+        var overrides = this._getOverrides(name);
+        var descriptor = this.meta.getField(name, field);
+
+        if (!descriptor) {
+            return true;
+        }
+
+        return !!this._exclusionReason(descriptor, overrides);
+    },
+
+    _exclusionReason: function (descriptor, overrides) {
+        if (!descriptor || !descriptor.element) {
+            return 'unknown';
+        }
+
+        var element = descriptor.element;
+
+        // sys_id can never be fingerprinted, not even by an override.
+        if (element === 'sys_id') {
+            return 'identifier';
+        }
+
+        if (overrides && overrides.exclude[element]) {
+            return 'override_exclude';
+        }
+
+        var forced = !!(overrides && overrides.include[element]);
+
+        if (!descriptor.active) {
+            return 'inactive';
+        }
+
+        if (forced) {
+            return '';
+        }
+
+        if (this.EXCLUDED_FIELDS.hasOwnProperty(element)) {
+            return this.EXCLUDED_FIELDS[element];
+        }
+
+        if (this.EXCLUDED_TYPES.hasOwnProperty(descriptor.internal_type)) {
+            return this.EXCLUDED_TYPES[descriptor.internal_type];
+        }
+
+        if (descriptor.virtual) {
+            return 'virtual';
+        }
+
+        return '';
+    },
+
+    /*
+     * Overrides for a table: programmatic map first, then policy rows.
+     * Overrides registered against an ancestor apply to descendants.
+     */
+    _getOverrides: function (table) {
+        var name = this._clean(table);
+        var empty = { exclude: {}, include: {}, applied: [] };
+
+        if (!name) {
+            return empty;
+        }
+
+        if (this._overrideCache.hasOwnProperty(name)) {
+            return this._overrideCache[name];
+        }
+
+        var hierarchy = this.meta.getHierarchy(name);
+
+        if (!hierarchy.length) {
+            hierarchy = [name];
+        }
+
+        var merged = { exclude: {}, include: {}, applied: [] };
+
+        for (var i = 0; i < hierarchy.length; i++) {
+            var local = this.TABLE_OVERRIDES[hierarchy[i]];
+
+            if (!local) {
+                continue;
+            }
+
+            /*
+             * Programmatic overrides count towards the effective policy version
+             * exactly like policy rows do: a runtime override registered on DEV
+             * and absent on the target changes field selection just as much.
+             */
+            this._mergeList(merged.exclude, local.exclude, merged.applied,
+                hierarchy[i], 'exclude');
+            this._mergeList(merged.include, local.include, merged.applied,
+                hierarchy[i], 'include');
+        }
+
+        this._mergePolicyOverrides(hierarchy, merged);
+
+        this._overrideCache[name] = merged;
+        return merged;
+    },
+
+    /*
+     * `applied` / `table` / `mode` are optional: when supplied, every override
+     * that is actually layered in is recorded as 'table|field|mode' so the
+     * effective policy version can be derived from it.
+     */
+    _mergeList: function (target, list, applied, table, mode) {
+        if (!list) {
+            return;
+        }
+
+        for (var i = 0; i < list.length; i++) {
+            var value = this._clean(list[i]);
+
+            if (value) {
+                target[value] = true;
+
+                if (applied) {
+                    applied.push(this._clean(table) + '|' + value + '|' + mode);
+                }
+            }
+        }
+    },
+
+    /*
+     * Data-driven extension point. Read-only and defensive: if the policy table
+     * or a column is unavailable, no overrides are layered in and the reason is
+     * recorded in this.errors (never swallowed).
+     */
+    _mergePolicyOverrides: function (hierarchy, merged) {
+        try {
+            var gr = new GlideRecord(this.POLICY_TABLE);
+
+            if (!gr.isValid()) {
+                return;
+            }
+
+            if (!gr.isValidField('required_condition') || !gr.isValidField('reference_field') ||
+                !gr.isValidField('parent_table')) {
+                return;
+            }
+
+            gr.addQuery('parent_table', 'IN', hierarchy.join(','));
+            gr.addQuery('required_condition', 'IN', this.POLICY_EXCLUDE + ',' + this.POLICY_INCLUDE);
+            gr.addQuery('active', true);
+            gr.setLimit(this.MAX_POLICY_ROWS);
+            gr.query();
+
+            while (gr.next()) {
+                var element = this._clean(gr.getValue('reference_field'));
+
+                if (!element) {
+                    continue;
+                }
+
+                var parentTable = this._clean(gr.getValue('parent_table'));
+
+                if (String(gr.getValue('required_condition')) === this.POLICY_EXCLUDE) {
+                    merged.exclude[element] = true;
+                    merged.applied.push(parentTable + '|' + element + '|exclude');
+                } else {
+                    merged.include[element] = true;
+                    merged.applied.push(parentTable + '|' + element + '|include');
+                }
+            }
+        } catch (ex) {
+            this._error('policy overrides: ' + String(ex.message || ex));
+        }
+    },
+
+    /*
+     * Base (code) policy version, ignoring any data-driven override.
+     */
+    getPolicyVersion: function () {
+        return this.POLICY_VERSION;
+    },
+
+    /*
+     * EFFECTIVE policy version for one table, including the digest of any
+     * applied override. This is the value that must be compared between two
+     * instances before their fingerprints are treated as comparable.
+     */
+    getEffectivePolicyVersion: function (table) {
+        var name = this._clean(table);
+
+        if (!name) {
+            return this.POLICY_VERSION;
+        }
+
+        return this._effectivePolicyVersion(this._getOverrides(name));
+    },
+
+    /*
+     * POLICY_VERSION when nothing was overridden, otherwise
+     * POLICY_VERSION + '+ovr.' + <8 hex digest of the sorted, de-duplicated
+     * 'table|field|mode' list>. Deterministic and instance independent.
+     */
+    _effectivePolicyVersion: function (overrides) {
+        var applied = (overrides && overrides.applied) || [];
+
+        if (!applied.length) {
+            return this.POLICY_VERSION;
+        }
+
+        var seen = {};
+        var unique = [];
+
+        for (var i = 0; i < applied.length; i++) {
+            var key = String(applied[i]);
+
+            if (!seen[key]) {
+                seen[key] = true;
+                unique.push(key);
+            }
+        }
+
+        // Plain byte sort: no locale, so every instance orders identically.
+        unique.sort(function (a, b) {
+            if (a === b) {
+                return 0;
+            }
+
+            return a < b ? -1 : 1;
+        });
+
+        return this.POLICY_VERSION + this.OVERRIDE_VERSION_PREFIX +
+            this._shortDigest(unique.join(','));
+    },
+
+    /*
+     * FNV-1a 32-bit, rendered as 8 lower-case hex characters.
+     *
+     * This is a CHANGE-DETECTION digest for the override set only -- it is never
+     * used as a fingerprint. A collision would merely let two different override
+     * sets look equal, which is why the override set itself is also surfaced
+     * through getFingerprintFields().excluded for inspection.
+     */
+    _shortDigest: function (text) {
+        var value = String(text === null || text === undefined ? '' : text);
+        var hash = 0x811c9dc5;
+
+        for (var i = 0; i < value.length; i++) {
+            hash = (hash ^ (value.charCodeAt(i) & 0xff)) >>> 0;
+            hash = (hash + ((hash << 1) >>> 0) + ((hash << 4) >>> 0) +
+                ((hash << 7) >>> 0) + ((hash << 8) >>> 0) +
+                ((hash << 24) >>> 0)) >>> 0;
+        }
+
+        var hex = '';
+        var digits = '0123456789abcdef';
+
+        for (var n = 7; n >= 0; n--) {
+            hex += digits.charAt((hash >>> (n * 4)) & 0x0f);
+        }
+
+        return hex;
+    },
+
+    _byElement: function (a, b) {
+        if (a.element === b.element) {
+            return 0;
+        }
+
+        return a.element < b.element ? -1 : 1;
+    },
+
+    _clean: function (value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        return String(value).trim();
+    },
+
+    _error: function (message) {
+        this.errors.push(message);
+        gs.warn('[IDGFingerprintPolicyService] ' + message);
+    },
+
+    type: 'IDGFingerprintPolicyService'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-02 08:33:31</sys_created_on>
+        <sys_id>9b5c6f94c51a4ebea379889cff066f61</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>IDGFingerprintPolicyService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_9b5c6f94c51a4ebea379889cff066f61</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-02 08:33:31</sys_updated_on>
+    </sys_script_include>
+</record_update>

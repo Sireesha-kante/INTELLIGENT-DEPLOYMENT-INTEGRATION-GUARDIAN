@@ -1,0 +1,801 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGTargetVerificationService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGTargetVerificationService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGTargetVerificationService = Class.create();
+
+/*
+ * IDGTargetVerificationService
+ *
+ * DEV-side client for the read-only target verification API. DEV is the
+ * intelligence engine; TEST/UAT/PROD only ever answer questions.
+ *
+ * PUBLIC CONTRACT
+ *   verify(environmentSysId, items[, options])
+ *   verifyReadOnly(environmentSysId, items)      <- can never persist anything
+ *     -> { success, environment_sys_id, environment, checked, results[],
+ *          status_persisted, contract_warnings[] }
+ *   results[i] -> { identity, table, status, target_fingerprint,
+ *                   target_fingerprint_status, target_message, message,
+ *                   algorithm_version, policy_version }
+ *
+ * READ-ONLY BY DEFAULT (Phase 2)
+ *   verify() no longer writes to the DEV environment record. Status
+ *   persistence happens ONLY when options.persist_status === true. Previously
+ *   verify() always called _updateEnvironmentStatus(), so a "read-only"
+ *   verification mutated integration_status and last_verified on DEV.
+ *
+ * FINGERPRINT COMPARABILITY (Phase 2)
+ *   target_fingerprint_status and the target's message are preserved through
+ *   the whole contract. They were previously DROPPED by the normalise block,
+ *   which made SATISFIED and CONFIGURATION_MISMATCH unreachable end to end
+ *   because IDGDecisionEngine could never prove two fingerprints comparable.
+ *   When the target does not declare the status it defaults to 'UNVERIFIED',
+ *   NEVER to 'CALCULATED'.
+ *   Algorithm/policy versions are compared; a declared mismatch yields
+ *   INCOMPATIBLE_ALGORITHM / INCOMPATIBLE_POLICY so no comparison can be made
+ *   across incompatible canonicalisation rules.
+ *
+ * SECURITY
+ *   Never logs or returns a credential, token, request body or full response
+ *   body. Every outbound-facing string passes through _sanitise(), which
+ *   truncates and redacts. The instance base URL must be HTTPS and the
+ *   endpoint path must be a bounded RELATIVE API path.
+ *
+ * SCOPE SAFETY
+ *   No GlideDBObjectManager, no GlideRecord.getFields(), no GlideTableHierarchy,
+ *   no GlideDigest, no gs.print.
+ */
+IDGTargetVerificationService.prototype = {
+
+    initialize: function () {
+        this.ENV_TABLE = 'x_2331182_intell_0_env';
+
+        /*
+         * Legacy fallback only. The real path comes from the environment
+         * record's verify_endpoint_path column, because the numeric segment is
+         * the TARGET instance's own application namespace and therefore differs
+         * per environment. Hardcoding it here previously made UAT and PROD
+         * unreachable.
+         */
+        this.DEFAULT_API_PATH = '/api/2331182/idg_dependency/v1/verify';
+        this.API_PATH = '/api/1703079/idg_dependency/verify';
+
+        this.BATCH_SIZE = 100;
+        this.TIMEOUT_MS = 30000;
+        this.MAX_PATH_LENGTH = 255;
+        this.MAX_LOG_LENGTH = 200;
+
+        this.ALLOWED_STATUSES = {
+    EXISTS: true,
+    MISSING: true,
+    AMBIGUOUS: true,
+    INVALID: true,
+    UNSUPPORTED: true,
+    ACCESS_DENIED: true,
+    UNKNOWN: true
+};
+
+        // Environment types usable as a verification target.
+        this.TARGET_TYPES = { test: true, uat: true, prod: true, dev: true };
+
+        this.fingerprintService = new IDGFingerprintService();
+
+        /*
+         * Used for OUTBOUND identity validation and for canonical comparison in
+         * diagnostics. Never used to relax the strict byte-equal response check.
+         */
+        this.identityService = new IDGDependencyIdentity();
+
+        this.SECRET_PATTERN = new RegExp(
+            '(password|passwd|pwd|token|secret|authorization|bearer|api[_-]?key|' +
+            'credential|cookie|set-cookie)', 'gi');
+    },
+
+    /*
+     * options.persist_status === true is the ONLY way this method writes to the
+     * DEV environment record.
+     */
+    verify: function (environmentSysId, items, options) {
+        options = options || {};
+
+        var warnings = [];
+
+        if (!environmentSysId) {
+            return this._failure('Environment sys_id is required.', warnings);
+        }
+
+        if (!items || !Array.isArray(items) || items.length === 0) {
+            return this._failure('At least one dependency is required.', warnings);
+        }
+
+        var environment = this._loadEnvironment(environmentSysId);
+
+        if (!environment.success) {
+            return this._failure(environment.message, warnings);
+        }
+
+        var env = environment.record;
+        var endpointPath = this._resolveEndpointPath(env, warnings);
+
+        if (!endpointPath.success) {
+            return this._failure(endpointPath.message, warnings);
+        }
+
+        var allResults = [];
+        var allSuccessful = true;
+        /*
+         * OUTBOUND VALIDATION AT THE SERVICE BOUNDARY.
+         *
+         * Even when a caller bypasses the orchestrator, a malformed or
+         * sys_id-bearing identity must never be sent to a target: it cannot be
+         * matched there and would only produce a meaningless answer. Rejected
+         * items are NOT dropped -- each receives an INVALID result carrying the
+         * precise validation failure, so the dependency surfaces for manual
+         * review with an explanation.
+         */
+        var sendable = [];
+
+        for (var v = 0; v !== items.length; v++) {
+
+            var candidate = items[v] || {};
+            var verdict = this.identityService.validateIdentity(
+                candidate.identity, candidate.table);
+
+            if (verdict.valid) {
+                sendable.push(candidate);
+                continue;
+            }
+
+            allSuccessful = false;
+
+            warnings.push('Item ' + v + ' was not sent: ' + verdict.reason +
+                ' identity=' + this._sanitise(candidate.identity, 160) +
+                ' table=' + this._sanitise(candidate.table, 80));
+
+            allResults.push({
+                identity: candidate.identity || '',
+                table: candidate.table || '',
+                status: 'INVALID',
+                target_fingerprint: '',
+                target_fingerprint_status: 'UNVERIFIED',
+                target_message: '',
+                message: 'Not sent for verification: ' + verdict.reason,
+                algorithm_version: '',
+                policy_version: '',
+                not_sent: true
+            });
+        }
+
+        var remaining = sendable.slice(0);
+
+        while (remaining.length !== 0) {
+            var batch = remaining.slice(0, this.BATCH_SIZE);
+            remaining = remaining.slice(this.BATCH_SIZE);
+
+            var batchResult = this._sendBatch(env, batch, endpointPath.path, warnings);
+
+            /*
+             * Collect contract warnings from BOTH outcomes.
+             *
+             * These warnings exist to pinpoint WHICH response comparison failed
+             * (identity, table or status). Concatenating them only on success
+             * discarded them in exactly the case they were built for, leaving a
+             * contract failure reported as a bare message with no diagnostics.
+             */
+            if (batchResult.warnings && batchResult.warnings.length) {
+                warnings = warnings.concat(batchResult.warnings);
+            }
+
+            if (!batchResult.success) {
+                allSuccessful = false;
+
+                /*
+                 * A per-item contract failure still yields per-item results:
+                 * the offending item is INVALID and the rest carry their real
+                 * target state. Only a BATCH-level failure (transport, auth,
+                 * contract version, count disagreement) has no per-item detail,
+                 * and only then is every item synthesised as UNKNOWN.
+                 */
+                if (batchResult.results && batchResult.results.length === batch.length) {
+                    for (var k = 0; k !== batchResult.results.length; k++) {
+                        allResults.push(batchResult.results[k]);
+                    }
+
+                    continue;
+                }
+
+                for (var x = 0; x !== batch.length; x++) {
+                    allResults.push({
+                        identity: batch[x].identity || '',
+                        table: batch[x].table || '',
+                        status: 'UNKNOWN',
+                        target_fingerprint: '',
+                        // Never 'CALCULATED' on a failed batch.
+                        target_fingerprint_status: 'UNVERIFIED',
+                        target_message: '',
+                        message: batchResult.message,
+                        algorithm_version: '',
+                        policy_version: ''
+                    });
+                }
+            } else {
+                for (var y = 0; y !== batchResult.results.length; y++) {
+                    allResults.push(batchResult.results[y]);
+                }
+            }
+        }
+
+        var persisted = false;
+
+        if (options.persist_status === true) {
+            persisted = this._updateEnvironmentStatus(
+                environmentSysId,
+                allSuccessful ? 'connected' : 'failed',
+                allSuccessful
+            );
+        }
+
+        return {
+            success: allSuccessful,
+            environment_sys_id: environmentSysId,
+            environment: env.getValue('environment'),
+            checked: allResults.length,
+            results: allResults,
+            status_persisted: persisted,
+            contract_warnings: warnings
+        };
+    },
+
+    /*
+     * Explicit read-only entry point. Cannot persist under any circumstances,
+     * so it is safe to call during analysis and testing.
+     */
+    verifyReadOnly: function (environmentSysId, items) {
+        return this.verify(environmentSysId, items, { persist_status: false });
+    },
+
+    _loadEnvironment: function (environmentSysId) {
+        var env = new GlideRecord(this.ENV_TABLE);
+
+        if (!env.get(environmentSysId)) {
+            return { success: false, message: 'Deployment Environment record not found.' };
+        }
+
+        var environmentType = String(env.getValue('environment') || '');
+
+        if (!this.TARGET_TYPES[environmentType]) {
+            return { success: false, message: 'Invalid target environment.' };
+        }
+
+        var baseUrl = (env.getValue('instance_url') || '').trim();
+
+        if (!this._isValidInstanceUrl(baseUrl)) {
+            return { success: false, message: 'Instance URL must be an HTTPS base URL.' };
+        }
+
+        if (!env.getValue('connection_alias')) {
+            return { success: false, message: 'Connection Alias is not configured.' };
+        }
+
+        /*
+         * RECURSION GUARD. An environment row pointing back at THIS instance
+         * would make IDG verify itself over HTTP: the scan would call its own
+         * verification API, which would run the same fingerprint code locally,
+         * producing a pointless round trip and a risk of nested transactions.
+         * Local parity checking must be done in-process, not over the network.
+         */
+        if (this._isSelf(baseUrl)) {
+            return {
+                success: false,
+                message: 'This environment points at the current instance. Self-verification ' +
+                    'over HTTP is not permitted; compare fingerprints locally instead.'
+            };
+        }
+
+        /*
+         * A DEV environment is permitted as a verification target ONLY when it
+         * has been deliberately configured as one: active, with a credential
+         * alias and a valid HTTPS URL (all checked above). This supports
+         * DEV->DEV fingerprint parity checking without turning every
+         * unconfigured dev row into a callable target.
+         */
+        if (environmentType === 'dev' && String(env.getValue('active')) !== 'true' &&
+            String(env.getValue('active')) !== '1') {
+            return {
+                success: false,
+                message: 'A dev environment must be explicitly activated to be used as a ' +
+                    'verification target.'
+            };
+        }
+
+        return { success: true, record: env };
+    },
+
+    _isValidInstanceUrl: function (url) {
+        return /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/?$/.test(url);
+    },
+
+    /*
+     * Host-only comparison against this instance's own URI. Compares hosts
+     * rather than full strings so a trailing slash or a differing path cannot
+     * defeat the check. Fails OPEN (returns false) only when the local URI
+     * cannot be read, in which case the normal validation still applies.
+     */
+    _isSelf: function (baseUrl) {
+        try {
+            var local = String(gs.getProperty('glide.servlet.uri') || '');
+
+            if (!local || !baseUrl) {
+                return false;
+            }
+
+            var host = function (value) {
+                return String(value).replace(/^https?:\/\//i, '').replace(/[\/?#].*$/, '')
+                    .toLowerCase();
+            };
+
+            var localHost = host(local);
+            var targetHost = host(baseUrl);
+
+            return localHost !== '' && localHost === targetHost;
+        } catch (ex) {
+            return false;
+        }
+    },
+
+    /*
+     * The endpoint must be a RELATIVE API path: absolute URLs, traversal and
+     * whitespace are rejected so a misconfigured row cannot redirect IDG at an
+     * arbitrary host.
+     */
+    _resolveEndpointPath: function (env, warnings) {
+        var configured = '';
+
+        if (env.isValidField('verify_endpoint_path')) {
+            configured = String(env.getValue('verify_endpoint_path') || '').trim();
+        }
+
+        if (!configured) {
+            warnings.push('Environment has no verify_endpoint_path configured; falling back to ' +
+                'the legacy default path. Set verify_endpoint_path on the environment record.');
+            configured = this.API_PATH;
+        }
+
+        if (configured.length > this.MAX_PATH_LENGTH) {
+            return { success: false, message: 'Verify endpoint path exceeds the maximum length.' };
+        }
+
+        if (configured.charAt(0) !== '/') {
+            return {
+                success: false,
+                message: 'Verify endpoint path must be a relative path beginning with "/".'
+            };
+        }
+
+        if (configured.indexOf('://') !== -1) {
+            return {
+                success: false,
+                message: 'Verify endpoint path must not contain an absolute URL.'
+            };
+        }
+
+        if (configured.indexOf('..') !== -1) {
+            return {
+                success: false,
+                message: 'Verify endpoint path must not contain path traversal.'
+            };
+        }
+
+        if (/\s/.test(configured)) {
+            return {
+                success: false,
+                message: 'Verify endpoint path must not contain whitespace.'
+            };
+        }
+
+        return { success: true, path: configured };
+    },
+
+    _sendBatch: function (environment, items, endpointPath, outerWarnings) {
+        var baseUrl = (environment.getValue('instance_url') || '').replace(/\/+$/, '');
+        var aliasSysId = environment.getValue('connection_alias');
+        var warnings = [];
+
+        if (!endpointPath) {
+            var resolved = this._resolveEndpointPath(environment, warnings);
+
+            if (!resolved.success) {
+                return { success: false, message: resolved.message, warnings: warnings };
+            }
+
+            endpointPath = resolved.path;
+        }
+
+        try {
+            var provider = new sn_cc.StandardCredentialsProvider();
+            var credential = provider.getCredentialByAliasID(aliasSysId);
+
+            if (!credential) {
+                return {
+                    success: false,
+                    message: 'Unable to resolve target credential.',
+                    warnings: warnings
+                };
+            }
+
+            var username = credential.getAttribute('user_name');
+            var password = credential.getAttribute('password');
+
+            if (!username || !password) {
+                return {
+                    success: false,
+                    message: 'Credential username or password is unavailable.',
+                    warnings: warnings
+                };
+            }
+
+            var endpoint = baseUrl + endpointPath;
+
+            var rest = new sn_ws.RESTMessageV2();
+            rest.setHttpMethod('POST');
+            rest.setEndpoint(endpoint);
+            rest.setBasicAuth(username, password);
+            rest.setHttpTimeout(this.TIMEOUT_MS);
+
+            rest.setRequestHeader('Accept', 'application/json');
+            rest.setRequestHeader('Content-Type', 'application/json');
+
+            rest.setRequestBody(JSON.stringify({
+                contract_version: 1,
+                items: items
+            }));
+
+            var response = rest.execute();
+            var httpStatus = response.getStatusCode();
+            var responseBody = response.getBody();
+
+            if (httpStatus !== 200) {
+                // Status + a bounded, redacted snippet only. Never the full body.
+                gs.error('[IDG] Target verification HTTP ' + httpStatus + '. ' +
+                    this._sanitise(responseBody));
+
+                return {
+                    success: false,
+                    message: 'Target returned HTTP ' + httpStatus + '. ' +
+                        this._sanitise(responseBody),
+                    warnings: warnings
+                };
+            }
+
+            if (!responseBody) {
+                return {
+                    success: false,
+                    message: 'Target returned an empty response.',
+                    warnings: warnings
+                };
+            }
+
+            var responseEnvelope;
+            var parsed;
+
+            try {
+                responseEnvelope = JSON.parse(responseBody);
+                parsed = responseEnvelope.result || responseEnvelope;
+            } catch (parseError) {
+                gs.error('[IDG] Target verification JSON parse failure: ' +
+                    this._sanitise(parseError.message));
+
+                return {
+                    success: false,
+                    message: 'Target returned invalid JSON.',
+                    warnings: warnings
+                };
+            }
+
+            if (!parsed || typeof parsed !== 'object' || parsed.success !== true) {
+                return {
+                    success: false,
+                    message: 'Target verification API reported failure.',
+                    warnings: warnings
+                };
+            }
+
+            if (Number(parsed.contract_version) !== 1) {
+                return {
+                    success: false,
+                    message: 'Unsupported target response contract version.',
+                    warnings: warnings
+                };
+            }
+
+            if (!Array.isArray(parsed.results) ||
+                Number(parsed.checked) !== items.length ||
+                parsed.results.length !== items.length) {
+
+                return {
+                    success: false,
+                    message: 'Target response contract validation failed.',
+                    warnings: warnings
+                };
+            }
+
+            var envelopeAlgorithm = String(parsed.algorithm_version || '');
+            var envelopePolicy = String(parsed.policy_version || '');
+            var normalized = [];
+            var contractFailures = 0;
+
+            for (var i = 0; i !== items.length; i++) {
+                var requested = items[i];
+                var returned = parsed.results[i];
+
+                /*
+                 * Strict index-correlated validation is PRESERVED in full:
+                 * identity, table and status are all still checked, and a
+                 * mismatched item is NEVER accepted as a usable answer.
+                 *
+                 * What changed is the BLAST RADIUS. Previously the first
+                 * mismatched item aborted the whole batch, so one malformed
+                 * result discarded up to 99 perfectly valid ones and every
+                 * dependency in the batch collapsed to UNKNOWN. Now the
+                 * offending item alone is marked INVALID / UNVERIFIED with a
+                 * precise reason, valid items keep their real results, and the
+                 * batch still reports success=false so nothing is silently
+                 * accepted.
+                 */
+                var mismatch = '';
+
+                if (!returned) {
+                    mismatch = 'the target returned no result at this index';
+                } else if (returned.identity !== requested.identity) {
+                    var requestedCanonical = this.identityService ?
+                        this.identityService.canonicaliseIdentity(requested.identity) : '';
+                    var returnedCanonical = this.identityService ?
+                        this.identityService.canonicaliseIdentity(returned.identity) : '';
+
+                    mismatch = 'identity mismatch' +
+                        (returned.identity === undefined || returned.identity === null ?
+                            ' (target OMITTED the identity field)' :
+                            (requestedCanonical && requestedCanonical === returnedCanonical ?
+                                ' (same logical identity, DIFFERENT SERIALISATION -- a contract ' +
+                                'bug, not a different record)' :
+                                ' (different logical identity)'));
+                } else if (returned.table !== requested.table) {
+                    mismatch = 'table mismatch' +
+                        (returned.table === undefined || returned.table === null ?
+                            ' (target OMITTED the table field)' : '');
+                } else if (!this.ALLOWED_STATUSES[returned.status]) {
+                    mismatch = 'unsupported status "' + this._sanitise(returned.status, 60) + '"';
+                }
+
+                if (mismatch) {
+                    contractFailures++;
+
+                    // Bounded, sanitised, index-correlated diagnostic.
+                    warnings.push('Result index ' + i + ': ' + mismatch +
+                        ' | requested.table=' + this._sanitise(requested.table, 80) +
+                        ' returned.table=' + (returned && returned.table !== undefined ?
+                            this._sanitise(returned.table, 80) : '(absent)') +
+                        ' | identity_matched=' +
+                            (returned ? (returned.identity === requested.identity) : false) +
+                        ' | requested.identity=' + this._sanitise(requested.identity, 160) +
+                        ' returned.identity=' + (returned && returned.identity !== undefined ?
+                            this._sanitise(returned.identity, 160) : '(absent)') +
+                        ' | returned.status=' + (returned ?
+                            this._sanitise(returned.status, 40) : '(absent)'));
+
+                    normalized.push({
+                        identity: requested.identity,
+                        table: requested.table,
+                        status: 'INVALID',
+                        target_fingerprint: '',
+                        // A mismatched item can never be comparable.
+                        target_fingerprint_status: 'UNVERIFIED',
+                        target_message: '',
+                        message: 'Target response failed contract validation at index ' + i +
+                            ': ' + mismatch + '. The target state of this dependency is ' +
+                            'therefore unknown and it was not marked satisfied.',
+                        algorithm_version: '',
+                        policy_version: '',
+                        contract_mismatch: true
+                    });
+
+                    continue;
+                }
+
+                var itemAlgorithm = String(returned.algorithm_version || envelopeAlgorithm || '');
+                var itemPolicy = String(returned.policy_version || envelopePolicy || '');
+
+                var fingerprintStatus = this._resolveFingerprintStatus(
+                    requested, returned, itemAlgorithm, itemPolicy, warnings, i);
+
+                normalized.push({
+                    identity: returned.identity,
+                    table: returned.table,
+                    status: returned.status,
+                    target_fingerprint: returned.target_fingerprint || '',
+                    target_fingerprint_status: fingerprintStatus.status,
+                    target_message: this._sanitise(returned.message || '', 500),
+                    message: fingerprintStatus.message ||
+                        this._sanitise(returned.message || '', 500),
+                    algorithm_version: itemAlgorithm,
+                    policy_version: itemPolicy,
+                    contract_mismatch: false
+                });
+            }
+
+            if (contractFailures > 0) {
+                return {
+                    success: false,
+                    message: 'Target result identity or status mismatch on ' + contractFailures +
+                        ' of ' + items.length + ' item(s). Valid items were retained; see ' +
+                        'contract_warnings for the exact comparison that failed.',
+                    results: normalized,
+                    warnings: warnings
+                };
+            }
+
+            return { success: true, results: normalized, warnings: warnings };
+
+        } catch (ex) {
+            gs.error('[IDG] Target verification exception: ' + this._sanitise(ex.message));
+
+            return {
+                success: false,
+                message: 'Outbound request exception: ' + this._sanitise(ex.message),
+                warnings: warnings
+            };
+        }
+    },
+
+    /*
+     * Decide whether the target fingerprint may be compared.
+     *
+     *   declared status honoured         -> as declared (CALCULATED etc.)
+     *   no status declared               -> UNVERIFIED (never CALCULATED)
+     *   algorithm versions both declared and different -> INCOMPATIBLE_ALGORITHM
+     *   policy versions both declared and different    -> INCOMPATIBLE_POLICY
+     *   target declares no version       -> UNVERIFIED + contract warning
+     */
+    _resolveFingerprintStatus: function (requested, returned, algorithm, policy, warnings, index) {
+        var declared = String(returned.target_fingerprint_status || '').toUpperCase();
+        var localAlgorithm = String(this.fingerprintService.ALGORITHM_VERSION || '');
+        var localPolicy = '';
+
+        try {
+            localPolicy = String(
+                this.fingerprintService.policyService.getEffectivePolicyVersion(returned.table) || '');
+        } catch (ex) {
+            localPolicy = '';
+        }
+
+        if (algorithm && localAlgorithm && algorithm !== localAlgorithm) {
+            return {
+                status: 'INCOMPATIBLE_ALGORITHM',
+                message: 'Target fingerprint algorithm version ' + algorithm +
+                    ' does not match the local version ' + localAlgorithm +
+                    ', so the fingerprints cannot be compared.'
+            };
+        }
+
+        if (policy && localPolicy && policy !== localPolicy) {
+            return {
+                status: 'INCOMPATIBLE_POLICY',
+                message: 'Target fingerprint policy version ' + policy +
+                    ' does not match the local version ' + localPolicy +
+                    ', so the fingerprints cannot be compared.'
+            };
+        }
+
+        if (!algorithm || !policy) {
+            warnings.push('Result ' + index + ' (' + this._sanitise(returned.table) +
+                ') did not declare ' +
+                (!algorithm && !policy ? 'an algorithm or policy version' :
+                    (!algorithm ? 'an algorithm version' : 'a policy version')) +
+                '; the target fingerprint is treated as UNVERIFIED.');
+
+            return {
+                status: 'UNVERIFIED',
+                message: 'Target did not declare its fingerprint algorithm/policy version, so ' +
+                    'the fingerprint cannot be proven comparable.'
+            };
+        }
+
+        if (!declared) {
+            return {
+                status: 'UNVERIFIED',
+                message: 'Target did not declare target_fingerprint_status, so the fingerprint ' +
+                    'is treated as unverified.'
+            };
+        }
+
+        return { status: declared, message: '' };
+    },
+
+    /*
+     * Opt-in only. Never called by verify() unless persist_status === true.
+     */
+    _updateEnvironmentStatus: function (environmentSysId, status, successful) {
+        var env = new GlideRecord(this.ENV_TABLE);
+
+        if (!env.get(environmentSysId)) {
+            gs.error('[IDG] Environment record not found for status update.');
+            return false;
+        }
+
+        env.setValue('integration_status', status);
+
+        if (successful) {
+            env.setValue('last_verified', new GlideDateTime().getValue());
+        }
+
+        env.update();
+
+        return true;
+    },
+
+    /*
+     * Bounded + redacted. Used for EVERY log line and EVERY message returned to
+     * a caller, so a credential or token in a target response can never reach a
+     * log, a finding record or a UI.
+     */
+    _sanitise: function (text, maxLen) {
+        if (text === null || text === undefined) {
+            return '';
+        }
+
+        var limit = maxLen || this.MAX_LOG_LENGTH;
+        var value = String(text).replace(/\s+/g, ' ').trim();
+
+        value = value.replace(this.SECRET_PATTERN, '[REDACTED]');
+
+        /*
+         * Collapse a redacted key TOGETHER WITH its value, allowing whitespace
+         * inside the value. Without allowing whitespace, a scheme-prefixed
+         * secret such as "Authorization":"Bearer <token>" would redact only the
+         * word "Bearer" and leak the token that followed the space.
+         */
+        value = value.replace(/\[REDACTED\]("?\s*[:=]\s*"?[^",}]*)?/gi, '[REDACTED]');
+
+        if (value.length > limit) {
+            value = value.substring(0, limit) + '...[truncated]';
+        }
+
+        return value;
+    },
+
+    _failure: function (message, warnings) {
+        return {
+            success: false,
+            message: message,
+            checked: 0,
+            results: [],
+            status_persisted: false,
+            contract_warnings: warnings || []
+        };
+    },
+
+    type: 'IDGTargetVerificationService'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-29 07:56:38</sys_created_on>
+        <sys_id>381b5b1283bc53100b951896feaad329</sys_id>
+        <sys_mod_count>10</sys_mod_count>
+        <sys_name>IDGTargetVerificationService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_381b5b1283bc53100b951896feaad329</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-10 16:41:38</sys_updated_on>
+    </sys_script_include>
+</record_update>

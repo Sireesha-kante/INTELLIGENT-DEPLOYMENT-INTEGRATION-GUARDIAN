@@ -1,0 +1,409 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGSetupService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Install-time setup for IDG: idempotent seeding of the standard dependency policies (which cannot be packaged because the policy table is a data table), component presence checks and an operator readiness summary.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGSetupService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGSetupService = Class.create();
+
+/*
+ * IDGSetupService
+ *
+ * Install-time / environment setup for IDG.
+ *
+ * WHY THIS EXISTS
+ *   x_2331182_intell_0_policy extends `task`, which makes it a DATA table, not
+ *   metadata. Fluent Record() seeds for it are rejected on upload with
+ *   "invalid scope", and the SDK cannot generate DELETE XML for configuration
+ *   projects. So the 13 standard dependency policies cannot ship inside the
+ *   application package. This service is the supported replacement: it upserts
+ *   them idempotently at runtime.
+ *
+ * CONTRACT
+ *   seedDependencyPolicies(options) -> {success, created, updated, unchanged,
+ *                                       rows[], errors[]}
+ *       options.overwrite === true re-applies values to existing rows.
+ *       Matching is by policy_name, so running it repeatedly is safe.
+ *   status() -> {policies, environments, scans, findings, missing_components[],
+ *                ready, messages[]}
+ *   verifyComponents() -> {present[], missing[], ready}
+ *
+ * SAFETY
+ *   Only ever writes to x_2331182_intell_0_policy, and only rows it owns by
+ *   policy_name. It never touches configuration records, never deletes, and
+ *   never contacts another instance.
+ *
+ * SCOPE SAFETY
+ *   Plain GlideRecord only. No GlideDBObjectManager, no GlideRecord.getFields(),
+ *   no GlideTableHierarchy, no GlideDigest, no gs.print.
+ */
+IDGSetupService.prototype = {
+
+    initialize: function () {
+        this.POLICY_TABLE = 'x_2331182_intell_0_policy';
+        this.ENV_TABLE = 'x_2331182_intell_0_env';
+        this.SCAN_TABLE = 'x_2331182_intell_0_scan';
+        this.FINDING_TABLE = 'x_2331182_intell_0_finding';
+
+        /*
+         * The standard relationship policies. These describe PARENT -> CHILD
+         * configuration relationships that the scanner and the related-config
+         * analyzer read at runtime. Discovery is policy-driven precisely so
+         * that this list is data, not code.
+         */
+        this.STANDARD_POLICIES = [
+            {
+                policy_name: 'UI Policy requires its UI Policy Actions',
+                parent_table: 'sys_ui_policy',
+                dependency_table: 'sys_ui_policy_action',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'ui',
+                reference_field: 'ui_policy',
+                policy_priority: 100
+            },
+            {
+                // Name must match the original seeded row exactly, or seeding
+                // creates a near-duplicate for the same relationship.
+                policy_name: 'Catalog UI Policy requires its Catalog UI Policy Actions',
+                parent_table: 'catalog_ui_policy',
+                dependency_table: 'catalog_ui_policy_action',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'ui',
+                reference_field: 'ui_policy',
+                policy_priority: 100
+            },
+            {
+                policy_name: 'Catalog Item requires its Variables',
+                parent_table: 'sc_cat_item',
+                dependency_table: 'item_option_new',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'catalog',
+                reference_field: 'cat_item',
+                policy_priority: 100
+            },
+            {
+                policy_name: 'Variable Set requires its Variables',
+                parent_table: 'item_option_new_set',
+                dependency_table: 'item_option_new',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'catalog',
+                reference_field: 'variable_set',
+                policy_priority: 110
+            },
+            {
+                policy_name: 'Catalog Item requires its Variable Set links',
+                parent_table: 'sc_cat_item',
+                dependency_table: 'io_set_item',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'catalog',
+                reference_field: 'sc_cat_item',
+                policy_priority: 110
+            },
+            {
+                policy_name: 'Variable Set requires its Catalog Item links',
+                parent_table: 'item_option_new_set',
+                dependency_table: 'io_set_item',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'catalog',
+                reference_field: 'variable_set',
+                policy_priority: 110
+            },
+            {
+                policy_name: 'Variable requires its Question Choices',
+                parent_table: 'item_option_new',
+                dependency_table: 'question_choice',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'catalog',
+                reference_field: 'question',
+                policy_priority: 120
+            },
+            {
+                policy_name: 'Business Rule script may require Script Includes',
+                parent_table: 'sys_script',
+                dependency_table: 'sys_script_include',
+                discovery_method: 'SCRIPT',
+                dependency_category: 'script',
+                reference_field: '',
+                policy_priority: 90
+            },
+            {
+                policy_name: 'Script Include script may require Script Includes',
+                parent_table: 'sys_script_include',
+                dependency_table: 'sys_script_include',
+                discovery_method: 'SCRIPT',
+                dependency_category: 'script',
+                reference_field: '',
+                policy_priority: 90
+            },
+            {
+                policy_name: 'UI Action script may require Script Includes',
+                parent_table: 'sys_ui_action',
+                dependency_table: 'sys_script_include',
+                discovery_method: 'SCRIPT',
+                dependency_category: 'script',
+                reference_field: '',
+                policy_priority: 90
+            },
+            {
+                policy_name: 'Client Script may require Script Includes via GlideAjax',
+                parent_table: 'sys_script_client',
+                dependency_table: 'sys_script_include',
+                discovery_method: 'SCRIPT',
+                dependency_category: 'script',
+                reference_field: '',
+                policy_priority: 90
+            },
+            {
+                policy_name: 'Dictionary entry requires its Choices',
+                parent_table: 'sys_dictionary',
+                dependency_table: 'sys_choice',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'dictionary',
+                reference_field: 'name',
+                policy_priority: 130
+            },
+            {
+                policy_name: 'Table requires its Dictionary entries',
+                parent_table: 'sys_db_object',
+                dependency_table: 'sys_dictionary',
+                discovery_method: 'RELATED_CONFIG',
+                dependency_category: 'dictionary',
+                reference_field: 'name',
+                policy_priority: 130
+            }
+        ];
+
+        this.REQUIRED_COMPONENTS = [
+            'IDGTableMeta',
+            'IDGFingerprintPolicyService',
+            'IDGDependencyIdentity',
+            'IDGFingerprintService',
+            'IDGDynamicDependencyScanner',
+            'IDGRelatedConfigAnalyzer',
+            'IDGScriptAnalyzer',
+            'IDGPackageService',
+            'IDGUpdateSetService',
+            'IDGDependencyGraph',
+            'IDGDecisionEngine',
+            'IDGTargetVerificationService',
+            'IDGScanOrchestrator'
+        ];
+
+        /*
+         * Components a TARGET instance needs for read-only verification. The
+         * target does NOT need the scan, finding, audit, env or policy tables,
+         * nor the analysers or the orchestrator.
+         */
+        this.TARGET_COMPONENTS = [
+            'IDGTableMeta',
+            'IDGFingerprintPolicyService',
+            'IDGDependencyIdentity',
+            'IDGFingerprintService'
+        ];
+    },
+
+    /*
+     * Idempotent upsert of the standard policies, matched on policy_name.
+     * Safe to run on every install and safe to run twice.
+     */
+    seedDependencyPolicies: function (options) {
+        options = options || {};
+
+        var result = {
+            success: false,
+            created: 0,
+            updated: 0,
+            unchanged: 0,
+            rows: [],
+            errors: []
+        };
+
+        var probe = new GlideRecord(this.POLICY_TABLE);
+
+        if (!probe.isValid()) {
+            result.errors.push('Policy table ' + this.POLICY_TABLE + ' is not available.');
+            return result;
+        }
+
+        for (var i = 0; i < this.STANDARD_POLICIES.length; i++) {
+
+            var wanted = this.STANDARD_POLICIES[i];
+
+            try {
+                var existing = new GlideRecord(this.POLICY_TABLE);
+                existing.addQuery('policy_name', wanted.policy_name);
+                existing.setLimit(1);
+                existing.query();
+
+                if (existing.next()) {
+
+                    if (options.overwrite === true) {
+                        this._applyPolicy(existing, wanted);
+                        existing.update();
+                        result.updated++;
+                        result.rows.push({ policy_name: wanted.policy_name, action: 'updated' });
+                    } else {
+                        result.unchanged++;
+                        result.rows.push({ policy_name: wanted.policy_name, action: 'unchanged' });
+                    }
+
+                    continue;
+                }
+
+                var fresh = new GlideRecord(this.POLICY_TABLE);
+                fresh.initialize();
+                this._applyPolicy(fresh, wanted);
+
+                var inserted = fresh.insert();
+
+                if (inserted) {
+                    result.created++;
+                    result.rows.push({ policy_name: wanted.policy_name, action: 'created' });
+                } else {
+                    result.errors.push('Insert failed for policy ' + wanted.policy_name + '.');
+                }
+            } catch (ex) {
+                result.errors.push('Policy ' + wanted.policy_name + ': ' +
+                    (ex && ex.message ? ex.message : ex));
+            }
+        }
+
+        result.success = result.errors.length === 0;
+
+        return result;
+    },
+
+    _applyPolicy: function (gr, wanted) {
+        gr.setValue('policy_name', wanted.policy_name);
+        gr.setValue('parent_table', wanted.parent_table);
+        gr.setValue('dependency_table', wanted.dependency_table);
+        gr.setValue('discovery_method', wanted.discovery_method);
+        gr.setValue('dependency_category', wanted.dependency_category);
+        gr.setValue('reference_field', wanted.reference_field || '');
+        gr.setValue('policy_priority', wanted.policy_priority);
+        gr.setValue('required_condition', 'always');
+
+        // Capture is gated per environment, never enabled by a seed.
+        gr.setValue('capture_allowed', false);
+        gr.setValue('active', true);
+    },
+
+    /*
+     * Which IDG components are present on THIS instance.
+     */
+    verifyComponents: function (list) {
+        var wanted = list || this.REQUIRED_COMPONENTS;
+
+        var output = { present: [], missing: [], ready: false };
+
+        for (var i = 0; i < wanted.length; i++) {
+            var gr = new GlideRecord('sys_script_include');
+            gr.addQuery('name', wanted[i]);
+            gr.addQuery('active', true);
+            gr.setLimit(1);
+            gr.query();
+
+            if (gr.next()) {
+                output.present.push(wanted[i]);
+            } else {
+                output.missing.push(wanted[i]);
+            }
+        }
+
+        output.ready = output.missing.length === 0;
+
+        return output;
+    },
+
+    /*
+     * One call that tells an operator whether IDG is usable here.
+     */
+    status: function () {
+        var output = {
+            policies: 0,
+            active_policies: 0,
+            environments: 0,
+            scans: 0,
+            findings: 0,
+            missing_components: [],
+            target_components: [],
+            ready: false,
+            messages: []
+        };
+
+        output.policies = this._count(this.POLICY_TABLE, null);
+        output.active_policies = this._count(this.POLICY_TABLE, 'active=true');
+        output.environments = this._count(this.ENV_TABLE, 'active=true');
+        output.scans = this._count(this.SCAN_TABLE, null);
+        output.findings = this._count(this.FINDING_TABLE, null);
+
+        var components = this.verifyComponents();
+        output.missing_components = components.missing;
+        output.target_components = this.TARGET_COMPONENTS;
+
+        if (output.active_policies === 0) {
+            output.messages.push('No active dependency policies. Run ' +
+                'seedDependencyPolicies() -- discovery degrades to MANUAL_REVIEW without them.');
+        }
+
+        if (output.environments === 0) {
+            output.messages.push('No active Deployment Environment. Target verification will ' +
+                'report UNKNOWN until one is configured.');
+        }
+
+        if (components.missing.length) {
+            output.messages.push('Missing components: ' + components.missing.join(', '));
+        }
+
+        output.ready = components.missing.length === 0 && output.active_policies > 0;
+
+        if (output.ready && output.messages.length === 0) {
+            output.messages.push('IDG is configured and ready to scan.');
+        }
+
+        return output;
+    },
+
+    _count: function (table, encodedQuery) {
+        try {
+            var gr = new GlideAggregate(table);
+
+            if (!gr.isValid()) {
+                return 0;
+            }
+
+            if (encodedQuery) {
+                gr.addEncodedQuery(encodedQuery);
+            }
+
+            gr.addAggregate('COUNT');
+            gr.query();
+
+            return gr.next() ? parseInt(gr.getAggregate('COUNT'), 10) : 0;
+        } catch (ex) {
+            return 0;
+        }
+    },
+
+    type: 'IDGSetupService'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-04 09:12:10</sys_created_on>
+        <sys_id>abcc9815cfa644dcb264c7f3ea657918</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>IDGSetupService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_abcc9815cfa644dcb264c7f3ea657918</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-04 09:12:10</sys_updated_on>
+    </sys_script_include>
+</record_update>

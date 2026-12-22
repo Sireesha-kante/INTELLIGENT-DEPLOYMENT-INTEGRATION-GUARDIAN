@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>package_private</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGTestMainB</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGTestMainB</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGTestMainB = Class.create();
+
+IDGTestMainB.prototype = {
+
+    initialize: function() {},
+
+    execute: function() {
+
+        // Existing dependency
+        var helper = new IDGSharedHelper();
+
+        // Intentionally missing dependency
+        var missing = new IDGTestMissingHelper();
+
+        return helper.getMessage() +
+            missing.execute();
+    },
+	// IDG-026 CHILD B CAPTURE TEST
+
+    type: 'IDGTestMainB'
+};]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-18 19:17:20</sys_created_on>
+        <sys_id>2fad276c83d55b100b951896feaad36f</sys_id>
+        <sys_mod_count>4</sys_mod_count>
+        <sys_name>IDGTestMainB</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_2fad276c83d55b100b951896feaad36f</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-18 21:00:26</sys_updated_on>
+    </sys_script_include>
+</record_update>

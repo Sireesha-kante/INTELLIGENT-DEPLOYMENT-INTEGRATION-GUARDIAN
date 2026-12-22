@@ -1,0 +1,309 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_ui_section caption="Dependency Scan" section_id="46c92bf13311431ca3afe9375bdcb323" sys_domain="global" table="x_2331182_intell_0_scan" version="3" view="">
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>0</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>574f2407d8b84bb781b2140e992fb72a</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>number</element>
+            <position>1</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>e046a89941ab4c10a1fad56529514582</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>root_update_set</element>
+            <position>2</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>6c41b2922408436aa72396b003766c6e</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>target_environment</element>
+            <position>3</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>795764150f824616b7a199862d3c398a</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>requested_by</element>
+            <position>4</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>544a7b0cd82a4c0f93cf4b43c85defa2</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>5</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>ae775c80b01948bb80d8fc162942c8cf</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>state</element>
+            <position>6</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>c976a7c3a61449238715f8fb144dcd18</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>readiness</element>
+            <position>7</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>fe6ebb2595b0412ab264e8b15ce5cdc9</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>started</element>
+            <position>8</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>fd5dfe5faf3a47beafd0205775110462</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>completed</element>
+            <position>9</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>a8c542d127c24708815f11a106ac40d5</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>10</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>0ce14429a96544f1a269182dd3bc3fd5</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>11</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>c061e43b64a745ba950b010e7012e2c9</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>total_dependencies</element>
+            <position>12</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>adbab7e0dd9143fb96ae1ec907d4bb1f</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>missing_dependencies</element>
+            <position>13</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>1c34af6f4231427bbeaef26aa9ccc84c</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>outdated_dependencies</element>
+            <position>14</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>89fce2eee2f0428986a2174ce4599c29</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>15</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>28e3389d61384192a993860934728b2a</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>included_dependencies</element>
+            <position>16</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>b20c63c9717f4448a5b42510bdff3e81</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>manual_review_count</element>
+            <position>17</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>27b6626a0533476da91d3e2063e55a69</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>18</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>3ede5de244094cd2acd2c1ef2a08e5f0</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>error_details</element>
+            <position>19</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_id>b227cffd65c84c9b91287532ade22bd6</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_section action="INSERT_OR_UPDATE">
+            <caption>Dependency Scan</caption>
+            <header>false</header>
+            <name>x_2331182_intell_0_scan</name>
+            <roles/>
+            <sys_class_name>sys_ui_section</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:23</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>46c92bf13311431ca3afe9375bdcb323</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>x_2331182_intell_0_scan</sys_name>
+            <sys_overrides/>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_ui_section_46c92bf13311431ca3afe9375bdcb323</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:23</sys_updated_on>
+            <sys_user/>
+            <title>false</title>
+            <view display_value="Default view" name="NULL">Default view</view>
+            <view_name/>
+        </sys_ui_section>
+    </sys_ui_section>
+</record_update>

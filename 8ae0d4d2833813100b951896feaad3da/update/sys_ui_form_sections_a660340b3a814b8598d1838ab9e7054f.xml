@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_ui_form_sections form_id="a660340b3a814b8598d1838ab9e7054f" sys_domain="global" table="x_2331182_intell_0_scan" version="3">
+        <sys_ui_form_section action="INSERT_OR_UPDATE">
+            <position>0</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>2fa6fac6249f4ea5a3edf2e38ca87f1d</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_overrides/>
+            <sys_ui_form display_value="x_2331182_intell_0_scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">a660340b3a814b8598d1838ab9e7054f</sys_ui_form>
+            <sys_ui_section caption="Dependency Scan" display_value="Dependency Scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">46c92bf13311431ca3afe9375bdcb323</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+        </sys_ui_form_section>
+        <sys_ui_form_section action="INSERT_OR_UPDATE">
+            <position>1</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:44</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>463e07de68d54dde8b14a8e7c66fd5cd</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_overrides/>
+            <sys_ui_form display_value="x_2331182_intell_0_scan" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">a660340b3a814b8598d1838ab9e7054f</sys_ui_form>
+            <sys_ui_section caption="Findings" display_value="Findings" name="x_2331182_intell_0_scan" sys_domain="global" view="Default view">a80b258fbc0343ddbcda62bb2f39c8bf</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:44</sys_updated_on>
+        </sys_ui_form_section>
+        <sys_ui_form action="INSERT_OR_UPDATE">
+            <name>x_2331182_intell_0_scan</name>
+            <roles/>
+            <sys_class_name>sys_ui_form</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:23</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>a660340b3a814b8598d1838ab9e7054f</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>x_2331182_intell_0_scan</sys_name>
+            <sys_overrides/>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_ui_form_sections_a660340b3a814b8598d1838ab9e7054f</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:23</sys_updated_on>
+            <sys_user/>
+            <view display_value="Default view" name="NULL">Default view</view>
+            <view_name/>
+        </sys_ui_form>
+    </sys_ui_form_sections>
+</record_update>

@@ -1,0 +1,1462 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sp_widget">
+    <sp_widget action="INSERT_OR_UPDATE">
+        <category>custom</category>
+        <client_script><![CDATA[
+api.controller = function () {
+    var c = this;
+
+    c.loading = false;
+    c.error = '';
+    c.actionMessage = '';
+    c.workingKey = '';
+
+    c.readyItems = [];
+    c.captureItems = [];
+    c.ignoredItems = [];
+
+    function decisions() {
+        return c.data.report &&
+            angular.isArray(c.data.report.decisions)
+            ? c.data.report.decisions : [];
+    }
+
+    function rebuildView() {
+        c.readyItems = [];
+        c.captureItems = [];
+        c.ignoredItems = [];
+
+        decisions().forEach(function (item) {
+            var d = String(item.decision || '').toUpperCase();
+
+            if (item.ignored === true ||
+                d === 'IGNORED' || d === 'EXCLUDED') {
+                c.ignoredItems.push(item);
+                return;
+            }
+
+            if (item.portal_status === 'ACTION' ||
+                d === 'CAPTURE_REQUIRED' ||
+                d === 'OUTDATED_CAPTURED_VERSION' ||
+                (d === 'CONFIGURATION_MISMATCH' &&
+                 item.blocking === true)) {
+                c.captureItems.push(item);
+                return;
+            }
+
+            if (item.portal_status === 'CAPTURED' ||
+                d === 'ALREADY_INCLUDED' ||
+                d === 'SATISFIED' ||
+                d === 'TARGET_MISSING' ||
+                item.blocking !== true) {
+                c.readyItems.push(item);
+            }
+        });
+    }
+
+    c.loadReport = function () {
+        return c.server.get({
+            action: 'analyze',
+            root_update_set: c.data.selectedUpdateSet,
+            target_environment: c.data.selectedEnvironment || ''
+        }).then(function (response) {
+            c.data.report = response.data.report || null;
+            c.error = response.data.error || '';
+            rebuildView();
+
+            if (!c.data.report && !c.error) {
+                c.error = 'The analyzer did not return a report.';
+            }
+
+            return c.data.report;
+        }, function () {
+            c.error = 'Unable to contact the IDG Analyzer.';
+            throw new Error(c.error);
+        });
+    };
+
+    c.analyze = function () {
+        c.error = '';
+        c.actionMessage = '';
+        c.data.report = null;
+        rebuildView();
+
+        if (!c.data.selectedUpdateSet) {
+            c.error = 'Select a source Update Set.';
+            return;
+        }
+
+        c.loading = true;
+
+        c.loadReport().catch(angular.noop).finally(function () {
+            c.loading = false;
+        });
+    };
+
+    c.getReadinessLabel = function () {
+        var r = c.data.report;
+
+        if (!r) return '';
+        if (r.analysis_complete !== true) return 'Analysis incomplete';
+
+        if (c.captureItems.length ||
+            r.readiness === 'needs_review' ||
+            r.readiness === 'action_required') {
+            return 'Action required';
+        }
+
+        return r.readiness === 'ready'
+            ? 'Ready to move' : 'Blocked';
+    };
+
+    c.getReadinessClass = function () {
+        var r = c.data.report;
+
+        if (!r || r.analysis_complete !== true) {
+            return 'idg-status-warning';
+        }
+
+        if (c.captureItems.length ||
+            r.readiness === 'needs_review' ||
+            r.readiness === 'action_required') {
+            return 'idg-status-blocked';
+        }
+
+        return r.readiness === 'ready'
+            ? 'idg-status-ready' : 'idg-status-blocked';
+    };
+
+    c.getDecisionLabel = function (item) {
+        var d = String(item.decision || '').toUpperCase();
+
+        if (d === 'CAPTURE_REQUIRED') return 'Capture required';
+        if (d === 'OUTDATED_CAPTURED_VERSION') return 'Outdated version';
+        if (d === 'CONFIGURATION_MISMATCH') return 'Configuration mismatch';
+        if (d === 'MANUAL_REVIEW') return 'Verification required';
+        if (d === 'AMBIGUOUS') return 'Ambiguous dependency';
+        if (d === 'UNKNOWN') return 'Verification unavailable';
+        if (d === 'BLOCKED') return 'Capture blocked';
+
+        return 'Dependency action required';
+    };
+
+    c.getReason = function (item) {
+        return item.reason ||
+            'This dependency requires a developer decision.';
+    };
+
+    c.performAction = function (action, item) {
+        if (!c.data.report || !item || c.loading) return;
+
+        var reason = '';
+
+        if (action === 'ignore') {
+            reason = window.prompt(
+                'Why are you ignoring this dependency?'
+            );
+
+            if (reason === null) return;
+
+            reason = String(reason).trim();
+
+            if (!reason) {
+                c.error = 'Enter a reason before ignoring this dependency.';
+                return;
+            }
+        }
+
+        if (action === 'capture' &&
+            !window.confirm(
+                'Capture ' + (item.name || item.table) +
+                ' into the appropriate application-scope child Update Set?'
+            )) {
+            return;
+        }
+
+        c.error = '';
+        c.actionMessage = '';
+        c.workingKey = item.table + '|' + item.sys_id;
+        c.loading = true;
+
+        c.server.get({
+            action: action,
+            root_update_set: c.data.selectedUpdateSet,
+            target_environment: c.data.selectedEnvironment || '',
+            scan_sys_id: c.data.report.scan_sys_id,
+            dependency_table: item.table,
+            dependency_sys_id: item.sys_id,
+            reason: reason
+        }).then(function (response) {
+            var result = response.data.actionResult || {};
+
+            if (result.success !== true) {
+                c.error = result.message ||
+                    'The requested action failed.';
+                return;
+            }
+
+            c.actionMessage = result.message || 'Action completed.';
+
+            // Refresh the report after successful Capture or Ignore.
+            return c.loadReport();
+
+        }).catch(function (error) {
+            c.error = (error && error.message) ||
+                'The server could not complete the requested action.';
+        }).finally(function () {
+            c.workingKey = '';
+            c.loading = false;
+        });
+    };
+
+    c.analyzeAgain = function () {
+        c.analyze();
+    };
+};
+]]></client_script>
+        <controller_as>c</controller_as>
+        <css>
+/* IDG focused deployment-readiness layout */
+.idg-page { max-width: 1050px; margin: 24px auto; padding: 15px; color: #26384c; }
+.idg-header { display:flex; align-items:center; gap:14px; margin-bottom:20px; }
+.idg-logo { width:44px; height:44px; flex:0 0 44px; display:flex; align-items:center; justify-content:center; background:#173b65; color:#fff; border-radius:9px; font-size:20px; }
+.idg-header h2 { margin:0 0 5px; font-size:24px; font-weight:650; }
+.idg-header p, .idg-section-heading p { margin:0; color:#718096; }
+.idg-panel { background:#fff; border:1px solid #e4e9ef; border-radius:10px; padding:20px; margin-bottom:16px; }
+.idg-panel label { font-weight:600; margin-bottom:7px; }
+.idg-panel .form-group { margin-bottom:16px; }
+.idg-panel select { height:42px; border-radius:6px; }
+.idg-analyze-btn { width:100%; min-height:45px; border-radius:6px; font-weight:650; }
+.idg-alert { margin:12px 0 0; }
+.idg-result-heading { display:flex; justify-content:space-between; align-items:center; gap:15px; margin:24px 0 16px; }
+.idg-result-heading h3 { font-size:21px; font-weight:650; margin:0 0 7px; }
+.idg-result-heading strong, .idg-result-heading small { display:block; }
+.idg-result-heading small { color:#718096; margin-top:5px; }
+.idg-status { display:inline-block; padding:8px 13px; border-radius:18px; font-size:12px; font-weight:700; white-space:nowrap; }
+.idg-status-ready { color:#17683b; background:#e1f5e9; }
+.idg-status-warning { color:#805919; background:#fff1da; }
+.idg-status-blocked { color:#a52c2c; background:#fde8e8; }
+.idg-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:16px; }
+.idg-card { background:#fff; border:1px solid #e4e9ef; border-radius:9px; padding:16px; min-height:88px; }
+.idg-card strong { display:block; font-size:28px; line-height:1.2; margin-bottom:6px; }
+.idg-card span { display:block; color:#68798c; font-size:12px; }
+.idg-green { color:#18844a; } .idg-red { color:#c63d3d; } .idg-orange { color:#c17b18; } .idg-muted { color:#68798c; }
+.idg-section-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; }
+.idg-section-heading h4 { margin:0 0 5px; font-size:17px; font-weight:650; }
+.idg-section-heading p { font-size:12px; line-height:1.5; }
+.idg-subsection { margin-top:18px; }
+.idg-subheading { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e9edf2; padding-bottom:8px; }
+.idg-subheading h5 { margin:0; font-size:15px; font-weight:700; }
+.idg-subheading span { color:#718096; font-size:12px; }
+.idg-finding { padding:16px 0; border-bottom:1px solid #edf0f4; }
+.idg-finding:last-child { border-bottom:0; }
+.idg-finding-title { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.idg-finding-title strong, .idg-finding-title small { display:block; }
+.idg-finding-title small { color:#718096; margin-top:5px; overflow-wrap:anywhere; }
+.idg-label { display:inline-block; padding:6px 10px; border-radius:14px; font-size:11px; font-weight:700; text-align:center; }
+.idg-label-capture { color:#805919; background:#fff1da; }
+.idg-label-review { color:#a52c2c; background:#fde8e8; }
+.idg-reason { color:#526174; font-size:13px; line-height:1.5; margin:10px 0; }
+.idg-actions { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.idg-actions .btn { min-width:80px; }
+.idg-capture-note { color:#805919; font-size:12px; }
+.idg-empty { padding:13px 0 2px; color:#718096; font-size:13px; }
+.idg-all-clear { margin-top:18px; padding:14px; border-radius:7px; background:#f0f8f3; color:#17683b; font-size:13px; }
+.idg-all-clear .fa { margin-right:7px; }
+.idg-report-panel summary { cursor:pointer; font-weight:650; }
+.idg-report-panel[open] summary { margin-bottom:12px; }
+.idg-report-panel h5 { margin:18px 0 7px; font-weight:650; }
+.idg-report-panel ul { padding-left:22px; }
+.idg-report-panel li { margin:6px 0; overflow-wrap:anywhere; }
+.idg-report-intro { color:#718096; font-size:12px; }
+@media(max-width:767px) {
+  .idg-page { padding:10px; }
+  .idg-panel { padding:15px; }
+  .idg-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .idg-result-heading, .idg-section-heading { align-items:flex-start; flex-direction:column; }
+  .idg-finding-title { flex-direction:column; }
+}
+</css>
+        <data_table>sp_instance</data_table>
+        <demo_data/>
+        <description/>
+        <docs/>
+        <field_list/>
+        <has_preview>false</has_preview>
+        <id>idg-update-set-analyzer</id>
+        <internal>false</internal>
+        <link><![CDATA[function link(scope, element, attrs, controller) {
+  
+}]]></link>
+        <name>IDG Update Set Analyzer</name>
+        <option_schema/>
+        <public>false</public>
+        <roles/>
+        <script><![CDATA[(function () {
+    var UPDATE_SET_TABLE = 'sys_update_set';
+    var ENV_TABLE = 'x_2331182_intell_0_env';
+    var SCAN_TABLE = 'x_2331182_intell_0_scan';
+    var FINDING_TABLE = 'x_2331182_intell_0_finding';
+    var AUDIT_TABLE = 'x_2331182_intell_0_audit';
+
+    data.updateSets = [];
+    data.environments = [];
+    data.report = null;
+    data.error = '';
+    data.actionResult = null;
+
+    function text(value) {
+        return String(value === null || value === undefined ? '' : value);
+    }
+
+    function isSysId(value) {
+        return /^[0-9a-f]{32}$/i.test(text(value));
+    }
+
+    function isTrue(value) {
+        return value === true || value === 'true' ||
+            value === '1' || value === 1;
+    }
+
+    function getUpdateSet(sysId) {
+        if (!isSysId(sysId)) {
+            return null;
+        }
+
+        var gr = new GlideRecordSecure(UPDATE_SET_TABLE);
+
+        if (!gr.get(sysId)) {
+            return null;
+        }
+
+        return gr;
+    }
+
+    function getEnvironment(sysId) {
+        if (!sysId) {
+            return null;
+        }
+
+        if (!isSysId(sysId)) {
+            return null;
+        }
+
+        var gr = new GlideRecordSecure(ENV_TABLE);
+
+        if (!gr.get(sysId)) {
+            return null;
+        }
+
+        return gr;
+    }
+
+    function getFinding(scanId, table, sysId) {
+        if (!isSysId(scanId) || !isSysId(sysId) ||
+            !/^[a-z0-9_]+$/i.test(text(table))) {
+            return null;
+        }
+
+        var gr = new GlideRecord(FINDING_TABLE);
+
+        gr.addQuery('scan', scanId);
+        gr.addQuery('dependency_table', table);
+        gr.addQuery('dependency_sys_id', sysId);
+        gr.setLimit(1);
+        gr.query();
+
+        if (gr.next()) {
+            return gr;
+        }
+
+        return null;
+    }
+
+    function getAuditDetails(fingerprint, reason) {
+        return 'fingerprint=' + text(fingerprint) +
+            '\nreason=' + text(reason).substring(0, 700);
+    }
+
+    function createAudit(action, status, scanId, updateSetId,
+                         findingId, sourceSysId, details) {
+        var audit = new GlideRecord(AUDIT_TABLE);
+        audit.initialize();
+
+        audit.setValue('action', action);
+        audit.setValue('status', status);
+        audit.setValue('scan', scanId);
+        audit.setValue('destination_update_set', updateSetId);
+        audit.setValue('finding', findingId);
+        audit.setValue('source_record', sourceSysId);
+        audit.setValue('requested_by', gs.getUserID());
+        audit.setValue('details', text(details).substring(0, 3000));
+
+        return audit.insert();
+    }
+
+    function finishAudit(auditId, status, details, updateXmlId) {
+        if (!auditId) {
+            return;
+        }
+
+        var audit = new GlideRecord(AUDIT_TABLE);
+
+        if (!audit.get(auditId)) {
+            return;
+        }
+
+        audit.setValue('status', status);
+        audit.setValue('details', text(details).substring(0, 3000));
+
+        if (updateXmlId) {
+            audit.setValue('captured_update_xml', updateXmlId);
+        }
+
+        audit.update();
+    }
+
+    function updateFindingDecision(scanId, table, sysId,
+                                   decision, recommendation, reason) {
+        var finding = getFinding(scanId, table, sysId);
+
+        if (!finding) {
+            return;
+        }
+
+        finding.setValue('decision', decision);
+        finding.setValue('recommendation', recommendation);
+        finding.setValue('decision_reason', text(reason).substring(0, 1000));
+        finding.update();
+    }
+
+    function loadIgnoreHistory(report, updateSetId) {
+        var latest = {};
+
+        var audit = new GlideRecord(AUDIT_TABLE);
+        audit.addQuery('destination_update_set', updateSetId);
+        audit.addQuery('action', 'ignore');
+        audit.addQuery('status', 'successful');
+        audit.orderByDesc('sys_created_on');
+        audit.setLimit(1000);
+        audit.query();
+
+        while (audit.next()) {
+            var oldFindingId = text(audit.getValue('finding'));
+
+            if (!oldFindingId) {
+                continue;
+            }
+
+            var oldFinding = new GlideRecord(FINDING_TABLE);
+
+            if (!oldFinding.get(oldFindingId)) {
+                continue;
+            }
+
+            var oldTable = text(oldFinding.getValue('dependency_table'));
+            var oldSysId = text(oldFinding.getValue('dependency_sys_id'));
+
+            if (!oldTable || !oldSysId) {
+                continue;
+            }
+
+            var key = oldTable + '|' + oldSysId;
+
+            // The first entry is the latest Ignore event for this dependency.
+            if (latest[key]) {
+                continue;
+            }
+
+            latest[key] = {
+                fingerprint: text(oldFinding.getValue('source_fingerprint')),
+                reason: text(audit.getValue('details'))
+            };
+        }
+
+        for (var i = 0; i < report.decisions.length; i++) {
+            var item = report.decisions[i];
+            var itemKey = text(item.table) + '|' + text(item.sys_id);
+            var ignored = latest[itemKey];
+
+            if (!ignored) {
+                continue;
+            }
+
+            var currentFingerprint = text(item.source_fingerprint);
+
+            if (ignored.fingerprint &&
+                currentFingerprint &&
+                ignored.fingerprint === currentFingerprint) {
+
+                item.ignored = true;
+                item.blocking = false;
+                item.decision = 'IGNORED';
+                item.reason = 'Ignored by the developer. The source configuration ' +
+                    'has not changed since it was ignored.';
+
+                updateFindingDecision(
+                    report.scan_sys_id,
+                    item.table,
+                    item.sys_id,
+                    'ignore',
+                    'excluded',
+                    item.reason
+                );
+
+            } else {
+                item.ignored = false;
+                item.changed_since_ignore = true;
+                item.blocking = true;
+                item.decision = 'MANUAL_REVIEW';
+                item.reason = 'This dependency was previously ignored, but its source ' +
+                    'configuration has changed or its fingerprint cannot be compared. ' +
+                    'Review it again before deployment.';
+
+                updateFindingDecision(
+                    report.scan_sys_id,
+                    item.table,
+                    item.sys_id,
+                    'pending',
+                    'manual_review',
+                    item.reason
+                );
+            }
+        }
+    }
+
+    function decorateDecisions(report) {
+        var meta = new IDGTableMeta();
+
+        report.captured_items = [];
+        report.missing_items = [];
+        report.portal_counts = {
+            captured: 0,
+            missing: 0,
+            review: 0
+        };
+
+        var targetSelected = !!text(report.target_environment);
+        var capturePermission = !targetSelected ||
+            report.capture_allowed === true;
+
+        for (var i = 0; i < report.decisions.length; i++) {
+            var item = report.decisions[i];
+
+            item.scope_name = '';
+            item.can_capture = false;
+            item.can_ignore = false;
+            item.portal_status = '';
+
+            // Validate table names before dynamic GlideRecord construction.
+            if (!/^[a-z0-9_]+$/i.test(text(item.table)) ||
+                !isSysId(item.sys_id)) {
+                item.portal_status = 'REVIEW';
+                report.portal_counts.review++;
+                continue;
+            }
+
+            var finding = getFinding(
+                report.scan_sys_id,
+                item.table,
+                item.sys_id
+            );
+
+            if (finding) {
+                item.finding_sys_id = text(finding.getUniqueValue());
+            }
+
+            // Get the source record and its application scope.
+            var source = new GlideRecord(item.table);
+            var sourceExists = false;
+
+            try {
+                if (source.isValid() && source.get(item.sys_id)) {
+                    sourceExists = true;
+
+                    if (source.isValidField('sys_scope')) {
+                        item.scope_name = text(
+                            source.getDisplayValue('sys_scope')
+                        );
+                    }
+                }
+            } catch (sourceError) {
+                sourceExists = false;
+            }
+
+            var decision = text(item.decision).toUpperCase();
+            var packageStatus = text(item.package_status).toLowerCase();
+            var targetStatus = text(item.target_status).toUpperCase();
+
+            if (item.ignored === true ||
+                decision === 'IGNORED' ||
+                decision === 'EXCLUDED') {
+                item.ignored = true;
+                continue;
+            }
+
+            // Only deployable configuration records can be captured.
+            var isConfiguration = false;
+
+            try {
+                isConfiguration = meta.isConfigurationTable(item.table) ||
+                    meta.isCapturedInUpdateSet(item.table, item.sys_id);
+            } catch (metaError) {
+                isConfiguration = false;
+            }
+
+            // These decisions mean that the dependency needs capturing.
+            var needsCapture =
+                decision === 'CAPTURE_REQUIRED' ||
+                decision === 'OUTDATED_CAPTURED_VERSION' ||
+                (decision === 'CONFIGURATION_MISMATCH' &&
+                 item.blocking === true);
+
+            /*
+             * No target selected:
+             * Identify configuration dependencies missing from the
+             * selected Update Set using package_status.
+             *
+             * Do not assume an UNKNOWN target result means missing.
+             */
+            if (!targetSelected &&
+                packageStatus === 'not_included' &&
+                isConfiguration &&
+                sourceExists) {
+
+                needsCapture = true;
+                item.decision = 'CAPTURE_REQUIRED';
+                item.blocking = true;
+
+                item.reason =
+                    'This configuration dependency is not included in ' +
+                    'the selected Update Set. Capture it before deployment.';
+
+                // Keep the persisted finding eligible for Capture.
+                updateFindingDecision(
+                    report.scan_sys_id,
+                    item.table,
+                    item.sys_id,
+                    'pending',
+                    'capture_required',
+                    item.reason
+                );
+            }
+
+            // Determine whether the item is already captured and current.
+            var isCurrentCaptured =
+                packageStatus === 'included' &&
+                decision !== 'OUTDATED_CAPTURED_VERSION' &&
+                decision !== 'CONFIGURATION_MISMATCH' &&
+                decision !== 'MANUAL_REVIEW' &&
+                decision !== 'AMBIGUOUS' &&
+                decision !== 'UNKNOWN' &&
+                decision !== 'BLOCKED' &&
+                item.blocking !== true;
+
+            if (isCurrentCaptured) {
+                item.portal_status = 'CAPTURED';
+                item.can_capture = false;
+                item.can_ignore = false;
+
+                report.captured_items.push(item);
+                report.portal_counts.captured++;
+                continue;
+            }
+
+            // Show only genuine, actionable missing dependencies.
+            if (needsCapture && isConfiguration && sourceExists) {
+                item.portal_status = 'MISSING';
+                item.can_capture = capturePermission;
+                item.can_ignore = true;
+
+                // Keep persisted finding state aligned with the Capture action.
+                updateFindingDecision(
+                    report.scan_sys_id,
+                    item.table,
+                    item.sys_id,
+                    'pending',
+                    'capture_required',
+                    item.reason || 'This configuration dependency requires capture.'
+                );
+
+                report.missing_items.push(item);
+                report.portal_counts.missing++;
+                continue;
+            }
+
+            /*
+             * Unresolved records are not displayed as Missing.
+             * Keep an internal count so the overall readiness
+             * does not incorrectly say Ready to move.
+             */
+            if (decision === 'MANUAL_REVIEW' ||
+                decision === 'AMBIGUOUS' ||
+                decision === 'UNKNOWN' ||
+                decision === 'BLOCKED' ||
+                item.blocking === true) {
+
+                report.portal_counts.review++;
+            }
+        }
+    }
+
+
+    function recalculatePortalReadiness(report) {
+
+        var missing = report.portal_counts.missing || 0;
+        var review = report.portal_counts.review || 0;
+
+        report.portal_counts.captured =
+            report.portal_counts.captured || 0;
+
+        /*
+         * The overall package is Ready to move only when:
+         * - Analysis is complete
+         * - No actionable missing dependencies remain
+         * - No unresolved blocking dependencies remain
+         */
+        if (report.analysis_complete === true &&
+            missing === 0 &&
+            review === 0) {
+
+            report.readiness = 'ready';
+
+        } else {
+            report.readiness = 'needs_review';
+        }
+
+        // Preserve the scan record.
+        if (report.scan_sys_id) {
+            var scan = new GlideRecord(SCAN_TABLE);
+
+            if (scan.get(report.scan_sys_id)) {
+                scan.setValue('readiness', report.readiness);
+                scan.update();
+            }
+        }
+    }
+
+
+    function resolvePackageRootId(selectedUpdateSetId) {
+        var resolver = new IDGPackageService();
+        var resolution = resolver.resolveRoot(text(selectedUpdateSetId));
+        if (!resolution || resolution.success !== true || !isSysId(resolution.root)) {
+            return {
+                success: false,
+                message: resolution && resolution.errors && resolution.errors.length ?
+                    resolution.errors.join(' ') : 'Could not resolve the selected Update Set parent.'
+            };
+        }
+        return { success: true, root: text(resolution.root) };
+    }
+
+    function captureDependency(input) {
+        var selectedUpdateSetId = text(input.root_update_set);
+        var scanId = text(input.scan_sys_id);
+        var table = text(input.dependency_table);
+        var sysId = text(input.dependency_sys_id);
+        var environmentId = text(input.target_environment);
+
+        if (!isSysId(selectedUpdateSetId) || !isSysId(scanId) ||
+            !table || !isSysId(sysId)) {
+            return {
+                success: false,
+                message: 'Invalid Update Set, scan or dependency selection.'
+            };
+        }
+
+        if (!/^[a-z0-9_]+$/i.test(table)) {
+            return {
+                success: false,
+                message: 'Invalid dependency table name.'
+            };
+        }
+
+        if (!getUpdateSet(selectedUpdateSetId)) {
+            return {
+                success: false,
+                message: 'The selected Update Set is unavailable.'
+            };
+        }
+
+        var rootResolution = resolvePackageRootId(selectedUpdateSetId);
+        if (!rootResolution.success) {
+            return { success: false, message: rootResolution.message };
+        }
+        var updateSetId = rootResolution.root;
+
+        var scan = new GlideRecord(SCAN_TABLE);
+
+        if (!scan.get(scanId) ||
+            text(scan.getValue('root_update_set')) !== updateSetId) {
+            return {
+                success: false,
+                message: 'The analysis does not belong to the selected Update Set.'
+            };
+        }
+
+        var finding = getFinding(scanId, table, sysId);
+
+        if (!finding) {
+            return {
+                success: false,
+                message: 'The dependency finding could not be found.'
+            };
+        }
+
+        var decision = text(finding.getValue('recommendation'));
+
+        if (decision !== 'capture_required') {
+            return {
+                success: false,
+                message: 'This finding is not marked as requiring capture.'
+            };
+        }
+
+        var source = new GlideRecord(table);
+
+        if (!source.isValid() || !source.get(sysId)) {
+            return {
+                success: false,
+                message: 'The source configuration record no longer exists.'
+            };
+        }
+
+        var meta = new IDGTableMeta();
+        var isConfiguration = meta.isConfigurationTable(table);
+        var alreadyUpdateSetCaptured = meta.isCapturedInUpdateSet(table, sysId);
+
+        if (!isConfiguration && !alreadyUpdateSetCaptured) {
+            return {
+                success: false,
+                message: 'This record is neither a deployable configuration table nor already captured by the Update Set mechanism. IDG will not force-capture an unsupported record.'
+            };
+        }
+
+        // Respect the environment capture permission when a target was selected.
+        if (environmentId) {
+            var env = getEnvironment(environmentId);
+
+            if (!env) {
+                return {
+                    success: false,
+                    message: 'The selected target environment is unavailable.'
+                };
+            }
+
+            if (!isTrue(env.getValue('capture_allowed'))) {
+                return {
+                    success: false,
+                    message: 'Capture is disabled for this environment. ' +
+                        'Enable Capture Allowed on the selected IDG environment record.'
+                };
+            }
+        }
+
+        // The Global bridge selects the correct child Update Set.
+        // Do not require the developer to change Current Update Set.
+        var sourceFingerprint = '';
+        var fingerprintService = new IDGFingerprintService();
+        var sourceResult = fingerprintService.getRecordFingerprint(table, sysId);
+
+        if (!sourceResult ||
+            sourceResult.status !== 'CALCULATED' ||
+            !sourceResult.fingerprint) {
+            return {
+                success: false,
+                message: 'The source configuration could not be fingerprinted safely.'
+            };
+        }
+
+        sourceFingerprint = text(sourceResult.fingerprint);
+
+        var auditId = createAudit(
+            'capture',
+            'requested',
+            scanId,
+            updateSetId,
+            finding.getUniqueValue(),
+            table + ':' + sysId,
+            getAuditDetails(sourceFingerprint, 'Capture requested.')
+        );
+
+        if (!auditId) {
+            return {
+                success: false,
+                message: 'Could not create the Capture Audit record.'
+            };
+        }
+
+        try {
+            var bridge = new global.IDGUpdateSetCaptureBridge();
+
+            var bridgeResult = bridge.capture(
+                table,
+                sysId,
+                updateSetId
+            );
+
+            if (!bridgeResult || bridgeResult.success !== true) {
+                throw new Error(
+                    bridgeResult && bridgeResult.message ?
+                    bridgeResult.message :
+                    'The capture bridge did not confirm the capture.'
+                );
+            }
+
+            // Verify the destination returned by the bridge.
+            var destinationSetId = text(bridgeResult.update_set);
+
+            if (!/^[0-9a-f]{32}$/i.test(destinationSetId)) {
+                throw new Error('The capture bridge returned an invalid destination Update Set.');
+            }
+
+            if (bridgeResult.root_update_set &&
+                text(bridgeResult.root_update_set) !== updateSetId) {
+                throw new Error('The capture bridge returned a destination belonging to a different root Update Set.');
+            }
+
+            var updateXmlId = text(bridgeResult.update_xml_sys_id);
+            var updateXml = new GlideRecord('sys_update_xml');
+            var updateXmlFound = false;
+
+            // Prefer the exact Customer Update sys_id returned by the bridge.
+            if (isSysId(updateXmlId) && updateXml.get(updateXmlId) &&
+                text(updateXml.getValue('update_set')) === destinationSetId) {
+                updateXmlFound = true;
+            } else {
+                // Compatibility fallback for an older bridge response.
+                var updateName = text(bridgeResult.update_name);
+
+                if (!updateName) {
+                    updateName = source.isValidField('sys_update_name') ?
+                        text(source.getValue('sys_update_name')) : '';
+                }
+
+                if (!updateName) {
+                    updateName = table + '_' + sysId;
+                }
+
+                updateXml = new GlideRecord('sys_update_xml');
+                updateXml.addQuery('update_set', destinationSetId);
+                updateXml.addQuery('name', updateName);
+                updateXml.orderByDesc('sys_updated_on');
+                updateXml.setLimit(1);
+                updateXml.query();
+                updateXmlFound = updateXml.next();
+            }
+
+            if (!updateXmlFound) {
+                finishAudit(
+                    auditId,
+                    'failed',
+                    'Bridge returned success, but the Customer Update was not found in its destination.'
+                );
+
+                return {
+                    success: false,
+                    message: 'The destination Update Set did not contain the expected Customer Update.'
+                };
+            }
+
+            var packageFingerprint =
+                fingerprintService.getPackageFingerprint(updateXml);
+
+            if (!packageFingerprint ||
+                packageFingerprint.status !== 'CALCULATED' ||
+                packageFingerprint.fingerprint !== sourceFingerprint ||
+                (packageFingerprint.table && packageFingerprint.table !== table) ||
+                (packageFingerprint.sys_id && packageFingerprint.sys_id !== sysId)) {
+
+                finishAudit(
+                    auditId,
+                    'failed',
+                    'Customer Update exists, but its payload did not match the current source.',
+                    updateXml.getUniqueValue()
+                );
+
+                return {
+                    success: false,
+                    message: 'A Customer Update was created, but its payload could not be verified against the current source.'
+                };
+            }
+
+            finishAudit(
+                auditId,
+                'successful',
+                'Capture verified in destination child Update Set ' +
+                    destinationSetId + '.',
+                updateXml.getUniqueValue()
+            );
+
+            return {
+                success: true,
+                message: 'Captured and verified in "' +
+                    text(bridgeResult.update_set_name) + '".',
+                update_set: destinationSetId,
+                update_set_name: text(bridgeResult.update_set_name),
+                captured_update_xml: text(updateXml.getUniqueValue())
+            };
+
+        } catch (captureError) {
+            finishAudit(
+                auditId,
+                'failed',
+                'Capture failed: ' + text(captureError.message || captureError)
+            );
+
+            return {
+                success: false,
+                message: 'Capture failed: ' +
+                    text(captureError.message || captureError)
+            };
+        }
+    }
+
+
+    function ignoreDependency(input) {
+        var selectedUpdateSetId = text(input.root_update_set);
+        var scanId = text(input.scan_sys_id);
+        var table = text(input.dependency_table);
+        var sysId = text(input.dependency_sys_id);
+        var reason = text(input.reason).substring(0, 700);
+
+        if (!isSysId(selectedUpdateSetId) || !isSysId(scanId) ||
+            !table || !isSysId(sysId) || !reason) {
+            return {
+                success: false,
+                message: 'Select a dependency and enter an Ignore reason.'
+            };
+        }
+
+        if (!/^[a-z0-9_]+$/i.test(table)) {
+            return {
+                success: false,
+                message: 'Invalid dependency table name.'
+            };
+        }
+
+        if (!getUpdateSet(selectedUpdateSetId)) {
+            return {
+                success: false,
+                message: 'The selected Update Set is unavailable.'
+            };
+        }
+
+        var rootResolution = resolvePackageRootId(selectedUpdateSetId);
+        if (!rootResolution.success) {
+            return { success: false, message: rootResolution.message };
+        }
+        var updateSetId = rootResolution.root;
+
+        var scan = new GlideRecord(SCAN_TABLE);
+
+        if (!scan.get(scanId) ||
+            text(scan.getValue('root_update_set')) !== updateSetId) {
+            return {
+                success: false,
+                message: 'The analysis does not belong to the selected Update Set.'
+            };
+        }
+
+        var finding = getFinding(scanId, table, sysId);
+
+        if (!finding) {
+            return {
+                success: false,
+                message: 'The dependency finding could not be found.'
+            };
+        }
+
+        var fingerprint = text(finding.getValue('source_fingerprint'));
+
+        if (!fingerprint) {
+            return {
+                success: false,
+                message: 'The source fingerprint is unavailable. IDG cannot safely ' +
+                    'remember this Ignore decision.'
+            };
+        }
+
+        var auditId = createAudit(
+            'ignore',
+            'successful',
+            scanId,
+            updateSetId,
+            finding.getUniqueValue(),
+            sysId,
+            getAuditDetails(fingerprint, reason)
+        );
+
+        if (!auditId) {
+            return {
+                success: false,
+                message: 'Could not save the Ignore decision.'
+            };
+        }
+
+        return {
+            success: true,
+            message: 'Dependency ignored for this Update Set. IDG will show it again ' +
+                'if the source configuration changes.'
+        };
+    }
+
+
+    function attachCaptureHistory(report, updateSetId) {
+        report.capture_history = [];
+        if (!report.scan_sys_id) return;
+
+        var history = new GlideRecord(AUDIT_TABLE);
+        history.addQuery('scan', report.scan_sys_id);
+        history.addQuery('destination_update_set', updateSetId);
+        history.orderByDesc('sys_created_on');
+        history.setLimit(200);
+        history.query();
+
+        while (history.next()) {
+            report.capture_history.push({
+                action: text(history.getValue('action')),
+                status: text(history.getValue('status')),
+                source_record: text(history.getValue('source_record')),
+                details: text(history.getValue('details')),
+                created_on: text(history.getDisplayValue('sys_created_on'))
+            });
+        }
+    }
+
+    // ------------------------------------------------------------
+    // Load Update Set selector
+    // ------------------------------------------------------------
+
+    if (gs.getUserName() === 'guest') {
+        data.error = 'Please log in to use the IDG Analyzer.';
+        return;
+    }
+
+    var updateSets = new GlideRecordSecure(UPDATE_SET_TABLE);
+    updateSets.orderByDesc('sys_updated_on');
+    updateSets.setLimit(200);
+    updateSets.query();
+
+    while (updateSets.next()) {
+        var stateValue = text(updateSets.getValue('state')).toLowerCase();
+
+        if (stateValue === 'ignore') {
+            continue;
+        }
+
+        data.updateSets.push({
+            sys_id: text(updateSets.getUniqueValue()),
+            name: text(updateSets.getValue('name')),
+            state: text(updateSets.getDisplayValue('state'))
+        });
+    }
+
+    // ------------------------------------------------------------
+    // Load target environments
+    // ------------------------------------------------------------
+
+    var environments = new GlideRecordSecure(ENV_TABLE);
+    environments.orderBy('name');
+    environments.query();
+
+    while (environments.next()) {
+        data.environments.push({
+            sys_id: text(environments.getUniqueValue()),
+            name: text(environments.getValue('name')),
+            type: text(environments.getValue('environment'))
+        });
+    }
+
+    if (!input || !input.action) {
+        return;
+    }
+
+    // ------------------------------------------------------------
+    // Capture action
+    // ------------------------------------------------------------
+
+    if (input.action === 'capture') {
+        data.actionResult = captureDependency(input);
+        return;
+    }
+
+    // ------------------------------------------------------------
+    // Ignore action
+    // ------------------------------------------------------------
+
+    if (input.action === 'ignore') {
+        data.actionResult = ignoreDependency(input);
+        return;
+    }
+
+    // ------------------------------------------------------------
+    // Analyze action
+    // ------------------------------------------------------------
+
+    if (input.action !== 'analyze') {
+        return;
+    }
+
+    var updateSetId = text(input.root_update_set);
+    var environmentId = text(input.target_environment);
+
+    if (!isSysId(updateSetId)) {
+        data.error = 'Select a valid source Update Set.';
+        return;
+    }
+
+    if (!getUpdateSet(updateSetId)) {
+        data.error = 'Selected Update Set is unavailable or inaccessible.';
+        return;
+    }
+
+    if (environmentId && !getEnvironment(environmentId)) {
+        data.error = 'Selected target environment is unavailable or inaccessible.';
+        return;
+    }
+
+    try {
+        var orchestrator = new IDGScanOrchestrator();
+
+        var report = orchestrator.run({
+            root_update_set: updateSetId,
+            target_environment: environmentId,
+            persist: true,
+            dry_run: false
+        });
+
+        if (!report || !report.scan_sys_id) {
+            data.error = report && report.errors && report.errors.length ?
+                report.errors.join('\n') :
+                'The analyzer could not create a scan.';
+            return;
+        }
+
+        // Apply remembered Ignore decisions before showing readiness.
+        loadIgnoreHistory(report, text(report.root_update_set || updateSetId));
+
+        // Add display scope and safe action flags.
+        decorateDecisions(report);
+
+        // Recalculate readiness after applying Ignore decisions.
+        recalculatePortalReadiness(report);
+        attachCaptureHistory(report, text(report.root_update_set || updateSetId));
+
+        data.report = report;
+
+    } catch (ex) {
+        gs.error('[IDG Portal] Analysis failed: ' +
+            text(ex.message || ex));
+
+        data.error = 'Analysis failed. Check the IDG application logs.';
+    }
+
+})();
+]]></script>
+        <servicenow>false</servicenow>
+        <sys_class_name>sp_widget</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-05 16:22:54</sys_created_on>
+        <sys_id>f0884068830513500b951896feaad3bb</sys_id>
+        <sys_mod_count>9</sys_mod_count>
+        <sys_name>IDG Update Set Analyzer</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sp_widget_f0884068830513500b951896feaad3bb</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-21 13:45:30</sys_updated_on>
+        <template><![CDATA[<div class="idg-page">
+  <div class="idg-header">
+    <div class="idg-logo"><i class="fa fa-shield" aria-hidden="true"></i></div>
+    <div>
+      <h2>IDG — Deployment readiness</h2>
+      <p>Select the package and destination, then resolve only the outstanding dependencies.</p>
+    </div>
+  </div>
+
+  <section class="idg-panel idg-selector-panel" aria-label="Package selection">
+    <div class="form-group">
+      <label for="idg-source-set">Source Update Set</label>
+      <select id="idg-source-set" class="form-control" ng-model="c.data.selectedUpdateSet"
+              ng-options="u.sys_id as (u.name + ' — ' + u.state) for u in c.data.updateSets">
+        <option value="">Select an Update Set</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label for="idg-target">Target Instance</label>
+      <select id="idg-target" class="form-control" ng-model="c.data.selectedEnvironment"
+              ng-options="e.sys_id as e.name for e in c.data.environments">
+        <option value="">Select a target (optional)</option>
+      </select>
+    </div>
+    <button class="btn btn-primary idg-analyze-btn" ng-click="c.analyze()"
+            ng-disabled="c.loading || !c.data.selectedUpdateSet">
+      <i class="fa" ng-class="c.loading ? 'fa-spinner fa-spin' : 'fa-search'" aria-hidden="true"></i>
+      {{c.loading ? 'Analyzing package…' : 'Analyze Update Set'}}
+    </button>
+    <div class="alert alert-danger idg-alert" role="alert" ng-if="c.error">{{c.error}}</div>
+    <div class="alert alert-success idg-alert" role="status" ng-if="c.actionMessage">{{c.actionMessage}}</div>
+  </section>
+
+  <div ng-if="c.data.report" class="idg-results">
+    <div class="idg-result-heading">
+      <div>
+        <h3>Deployment readiness</h3>
+        <strong>{{c.data.report.root_update_set_name}}</strong>
+        <small>Target: {{c.data.report.target_environment_name || 'Not selected'}}</small>
+      </div>
+      <span class="idg-status" ng-class="c.getReadinessClass()">{{c.getReadinessLabel()}}</span>
+    </div>
+
+    <div class="alert alert-warning" ng-if="c.data.report.analysis_complete !== true">
+      Analysis is incomplete. Resolve the reported analysis errors before relying on this readiness result.
+    </div>
+
+    <div class="idg-summary" aria-label="Deployment summary counts">
+      <div class="idg-card">
+        <strong class="idg-green">{{c.readyItems.length}}</strong>
+        <span>Ready to move</span>
+      </div>
+      <div class="idg-card">
+        <strong class="idg-red">{{c.captureItems.length}}</strong>
+        <span>Capture</span>
+      </div>
+      <div class="idg-card">
+        <strong class="idg-orange">{{c.reviewItems.length}}</strong>
+        <span>Review</span>
+      </div>
+      <div class="idg-card">
+        <strong class="idg-muted">{{c.ignoredItems.length}}</strong>
+        <span>Ignored</span>
+      </div>
+    </div>
+
+    <section class="idg-panel idg-attention-panel">
+      <div class="idg-section-heading">
+        <div>
+          <h4>What needs your attention</h4>
+          <p>Only outstanding dependencies are shown here. Already-included and package-created records are counted above.</p>
+        </div>
+        <button class="btn btn-default btn-sm" ng-click="c.analyzeAgain()" ng-disabled="c.loading">
+          <i class="fa fa-refresh" ng-class="{'fa-spin': c.loading}" aria-hidden="true"></i>
+          Analyze again
+        </button>
+      </div>
+
+      <div class="idg-subsection">
+        <div class="idg-subheading">
+          <h5>Capture</h5><span>{{c.captureItems.length}}</span>
+        </div>
+        <div class="idg-empty" ng-if="!c.captureItems.length">No dependencies require capture.</div>
+        <article class="idg-finding" ng-repeat="item in c.captureItems track by (item.table + '|' + item.sys_id)">
+          <div class="idg-finding-title">
+            <div>
+              <strong>{{item.name || item.table}}</strong>
+              <small>{{item.table}} · {{item.scope_name || 'Scope unavailable'}}</small>
+            </div>
+            <span class="idg-label idg-label-capture">{{c.getDecisionLabel(item)}}</span>
+          </div>
+          <p class="idg-reason">{{c.getReason(item)}}</p>
+          <p class="idg-reason" ng-if="item.remediation"><strong>Suggested action:</strong> {{item.remediation}}</p>
+          <div class="idg-actions">
+            <button class="btn btn-success btn-sm" ng-if="item.can_capture"
+                    ng-click="c.performAction('capture', item)" ng-disabled="c.loading">
+              <i class="fa fa-download" aria-hidden="true"></i>
+              {{c.workingKey === (item.table + '|' + item.sys_id) ? 'Capturing…' : 'Capture'}}
+            </button>
+            <button class="btn btn-default btn-sm" ng-if="item.can_ignore"
+                    ng-click="c.performAction('ignore', item)" ng-disabled="c.loading">Ignore</button>
+            <span class="idg-capture-note" ng-if="!item.can_capture">
+              Capture unavailable — check target capture permission and the destination Update Set.
+            </span>
+          </div>
+        </article>
+      </div>
+
+      <div class="idg-subsection">
+        <div class="idg-subheading">
+          <h5>Needs review</h5><span>{{c.reviewItems.length}}</span>
+        </div>
+        <div class="idg-empty" ng-if="!c.reviewItems.length">No dependencies need manual review.</div>
+        <article class="idg-finding" ng-repeat="item in c.reviewItems track by (item.table + '|' + item.sys_id)">
+          <div class="idg-finding-title">
+            <div>
+              <strong>{{item.name || item.table}}</strong>
+              <small>{{item.table}} · {{item.scope_name || 'Scope unavailable'}}</small>
+            </div>
+            <span class="idg-label idg-label-review">{{c.getDecisionLabel(item)}}</span>
+          </div>
+          <p class="idg-reason">{{c.getReason(item)}}</p>
+          <p class="idg-reason" ng-if="item.target_exclusion_reason">
+            Target verification: {{item.target_exclusion_reason}}
+          </p>
+          <div class="idg-actions">
+            <button class="btn btn-default btn-sm" ng-if="item.can_ignore"
+                    ng-click="c.performAction('ignore', item)" ng-disabled="c.loading">Ignore</button>
+          </div>
+        </article>
+      </div>
+
+      <div class="idg-all-clear" ng-if="!c.captureItems.length && !c.reviewItems.length">
+        <i class="fa fa-check-circle" aria-hidden="true"></i>
+        No outstanding dependencies. This package is ready for the next deployment step.
+      </div>
+    </section>
+
+    <details class="idg-panel idg-report-panel">
+      <summary>View deployment report</summary>
+      <p class="idg-report-intro">Technical evidence, package contents, capture history, target verification and outstanding analysis issues.</p>
+      <h5>Analysis summary</h5>
+      <p>Scan: {{c.data.report.scan_number || c.data.report.scan_sys_id}}</p>
+      <p>Complete: {{c.data.report.analysis_complete}} · Graph nodes: {{c.data.report.graph.nodes}} · Edges: {{c.data.report.graph.edges}}</p>
+
+      <h5>Package contents</h5>
+      <p ng-if="c.data.report.package">Included: {{c.data.report.package.included_count || c.data.report.package.count || 'See package evidence in the report data'}} </p>
+      <ul ng-if="c.data.report.package && c.data.report.package.omitted && c.data.report.package.omitted.length">
+        <li ng-repeat="o in c.data.report.package.omitted track by $index">{{o.name || o.sys_id}} · {{o.reason || o.exclusion_reason}}</li>
+      </ul>
+
+      <h5>Target verification</h5>
+      <p ng-if="c.data.report.target">Checked: {{c.data.report.target.checked}} · Status: {{c.data.report.target.status || 'Completed'}}</p>
+      <ul ng-if="c.data.report.target.contract_warnings && c.data.report.target.contract_warnings.length">
+        <li ng-repeat="w in c.data.report.target.contract_warnings track by $index">{{w}}</li>
+      </ul>
+
+      <h5>Capture history</h5>
+      <ul ng-if="c.data.report.capture_history && c.data.report.capture_history.length">
+        <li ng-repeat="h in c.data.report.capture_history track by $index">
+          {{h.created_on}} · {{h.action}} · {{h.status}} · {{h.source_record}} · {{h.details}}
+        </li>
+      </ul>
+      <p ng-if="!c.data.report.capture_history || !c.data.report.capture_history.length">No capture or Ignore actions have been recorded for this scan.</p>
+
+      <h5>Skipped and omitted update records</h5>
+      <ul ng-if="c.data.report.updates && c.data.report.updates.skipped && c.data.report.updates.skipped.length">
+        <li ng-repeat="s in c.data.report.updates.skipped track by $index">{{s.name || s.sys_id}} · {{s.reason}}</li>
+      </ul>
+      <p ng-if="!(c.data.report.updates && c.data.report.updates.skipped && c.data.report.updates.skipped.length)">
+        No skipped update records were reported by this scan.
+      </p>
+
+      <h5 ng-if="c.data.report.errors && c.data.report.errors.length">Errors</h5>
+      <ul ng-if="c.data.report.errors && c.data.report.errors.length">
+        <li ng-repeat="e in c.data.report.errors track by $index">{{e}}</li>
+      </ul>
+      <h5 ng-if="c.data.report.warnings && c.data.report.warnings.length">Warnings</h5>
+      <ul ng-if="c.data.report.warnings && c.data.report.warnings.length">
+        <li ng-repeat="w in c.data.report.warnings track by $index">{{w}}</li>
+      </ul>
+      <h5 ng-if="c.data.report.manual_review && c.data.report.manual_review.length">Manual-review evidence</h5>
+      <ul ng-if="c.data.report.manual_review && c.data.report.manual_review.length">
+        <li ng-repeat="m in c.data.report.manual_review track by $index">{{m.table}} · {{m.reason}} ({{m.count || 1}} occurrence(s))</li>
+      </ul>
+      <h5 ng-if="c.data.report.graph.omitted && c.data.report.graph.omitted.length">Omitted graph evidence</h5>
+      <ul ng-if="c.data.report.graph.omitted && c.data.report.graph.omitted.length">
+        <li ng-repeat="o in c.data.report.graph.omitted track by $index">{{o.table}} · {{o.reason}}</li>
+      </ul>
+    </details>
+  </div>
+</div>]]></template>
+    </sp_widget>
+</record_update>

@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_ui_section caption="Dependency Policy" section_id="c7027830fa4b49949f41ec1db92ec4ca" sys_domain="global" table="x_2331182_intell_0_policy" version="3" view="">
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>0</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>dcfac94768b74c1ea65cfb611a2c8a3c</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>policy_name</element>
+            <position>1</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>ba1aec368c494ae8a6e544481abe86e3</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>parent_table</element>
+            <position>2</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>5678e96d5d2944e3aaf60303b22e1c22</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_table</element>
+            <position>3</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>0ecf234f612a4ae9be33f7220d8a4a75</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>reference_field</element>
+            <position>4</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>3f6b3cf924c04d9fbb62232e33306eb6</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>active</element>
+            <position>5</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>584dbcb4107b42f49562a1c3903367c6</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>6</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>37e0b62a002b4a00b2e7011217925f2d</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>discovery_method</element>
+            <position>7</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>dd0a03e5f02d4716b5d6e50a63781806</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_category</element>
+            <position>8</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>77ca2a3281b44f2fa151535b02a99a5d</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>required_condition</element>
+            <position>9</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>af6714de0ce14d96b34cc9555f9b5ffa</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>policy_priority</element>
+            <position>10</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>a20a8e31cfe74124b3b8ae6fdeff5012</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>capture_allowed</element>
+            <position>11</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>f2e26649005043718f4c9b53fb0a7e03</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>12</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>d24ae586000e4fe8be341a1284f2f31a</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Policy" display_value="Dependency Policy" name="x_2331182_intell_0_policy" sys_domain="global" view="Default view">c7027830fa4b49949f41ec1db92ec4ca</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_section action="INSERT_OR_UPDATE">
+            <caption>Dependency Policy</caption>
+            <header>false</header>
+            <name>x_2331182_intell_0_policy</name>
+            <roles/>
+            <sys_class_name>sys_ui_section</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:24</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>c7027830fa4b49949f41ec1db92ec4ca</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>x_2331182_intell_0_policy</sys_name>
+            <sys_overrides/>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_ui_section_c7027830fa4b49949f41ec1db92ec4ca</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:24</sys_updated_on>
+            <sys_user/>
+            <title>false</title>
+            <view display_value="Default view" name="NULL">Default view</view>
+            <view_name/>
+        </sys_ui_section>
+    </sys_ui_section>
+</record_update>

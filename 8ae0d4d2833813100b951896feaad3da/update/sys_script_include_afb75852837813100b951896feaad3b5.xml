@@ -1,0 +1,1217 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGScriptAnalyzer</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGScriptAnalyzer</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGScriptAnalyzer = Class.create();
+
+/*
+ * IDGScriptAnalyzer
+ *
+ * CONTRACT
+ *   getScriptFields(table) -> [elementName, ...]   (table + ancestors)
+ *   analyzeRecord(table, sysId) -> {success, references[], manualReview[],
+ *                                   errors[], truncated, message}
+ *   analyzeSource(table, sysId, field, source) -> {success, references[],
+ *                                   manualReview[], errors[], truncated}
+ *
+ * SCOPE SAFETY
+ *   GlideTableHierarchy is NOT a native scoped API (it only appears to work on
+ *   this dev instance through an auto-granted cross-scope privilege), and
+ *   GlideRecord.getFields()/getED() are blocked in scope. All metadata comes
+ *   from IDGTableMeta, reached through IDGDependencyIdentity.meta so the
+ *   memoised caches are shared. Identity resolution stays in
+ *   IDGDependencyIdentity.
+ *
+ * B8  getScriptFields() uses IDGTableMeta.getHierarchy()/getFields() instead of
+ *     GlideTableHierarchy, so it runs in scope without a try/catch fallback
+ *     that hid failures.
+ *
+ * B9  Static-method false positives are suppressed by three rules:
+ *       (a) the identifier must look class-like (starts with an UPPERCASE
+ *           letter) -- `queue.shift()` / `result.push()` can never match;
+ *       (b) identifiers DECLARED in the same source (`var X`, `function X`,
+ *           function parameters, object property keys) are excluded;
+ *       (c) an extended built-in denylist (platform + JS natives) is excluded.
+ *     GlideAjax('ScriptIncludeName') and new GlideAjax("x_scope.Name") string
+ *     references ARE now detected.
+ *
+ *     The lexer deliberately strips comments and string literals before any
+ *     pattern matching -- that behaviour is a tested strength, keep it.
+ *     Genuinely dynamic references (non-literal table/property/script names)
+ *     still produce manualReview entries; that is required, not a defect.
+ */
+IDGScriptAnalyzer.prototype = {
+
+    initialize: function () {
+        this.MAX_SCRIPT_LENGTH = 150000;
+        this.MAX_TOKENS = 40000;
+
+        this.identityService = new IDGDependencyIdentity();
+        this.meta = this.identityService.meta;
+
+        this.SCRIPT_TYPES = {
+            script: true,
+            script_plain: true,
+            script_server: true,
+            html_script: true,
+            xml: true
+        };
+
+        /*
+         * B9(c) Built-ins and host objects that are never Script Includes.
+         */
+        this.BUILT_INS = {
+            // platform globals
+            gs: true, current: true, previous: true, g_form: true, g_user: true,
+            g_scratchpad: true, action: true, workflow: true, producer: true,
+            answer: true, template: true, email: true, event: true,
+            // Glide APIs
+            GlideRecord: true, GlideRecordSecure: true, GlideDateTime: true,
+            GlideAggregate: true, GlideAjax: true, GlideSystem: true,
+            GlideFilter: true, GlideDate: true, GlideTime: true, GlideDuration: true,
+            GlideSysAttachment: true, GlideScriptedExtensionPoint: true,
+            GlideSecurityManager: true, GlideUser: true, GlideSession: true,
+            GlideProperties: true, GlideStringUtil: true, GlideXMLUtil: true,
+            GlideTableHierarchy: true, GlideDigest: true, GlideEncrypter: true,
+            GlideElement: true, GlideQueryCondition: true,
+            // scoped namespaces / helpers
+            JSUtil: true, Packages: true, Class: true, sn_ws: true, sn_cc: true,
+            sn_fd: true,
+            // JS natives
+            Object: true, Array: true, String: true, Math: true, JSON: true,
+            Date: true, RegExp: true, Number: true, Boolean: true, Error: true,
+            parseInt: true, isNaN: true, encodeURIComponent: true
+        };
+    },
+
+    // =====================================================
+    // 1. FIND SCRIPT FIELDS DYNAMICALLY (B8)
+    // =====================================================
+
+    getScriptFields: function (tableName) {
+
+        var fields = [];
+        var seen = {};
+        var name = String(tableName || '');
+
+        if (!name) {
+            return fields;
+        }
+
+        // Hierarchy comes from IDGTableMeta (sys_db_object.super_class walk).
+        var hierarchy = this.meta.getHierarchy(name);
+
+        if (!hierarchy.length) {
+            return fields;
+        }
+
+        // getFields() already spans the whole hierarchy and is memoised.
+        var columns = this.meta.getFields(name);
+
+        for (var i = 0; i < columns.length; i++) {
+            var column = columns[i];
+
+            if (!this.SCRIPT_TYPES[column.internal_type]) {
+                continue;
+            }
+
+            if (column.element && !seen[column.element]) {
+                seen[column.element] = true;
+                fields.push(column.element);
+            }
+        }
+
+        return fields;
+    },
+
+    // =====================================================
+    // 2. ANALYZE ONE CONFIGURATION RECORD
+    // =====================================================
+
+    analyzeRecord: function (tableName, sysId) {
+
+        var result = {
+            success: true,
+            references: [],
+            manualReview: [],
+            errors: [],
+            truncated: false,
+            message: ""
+        };
+
+        var gr = new GlideRecord(tableName);
+
+        if (!gr.isValid() || !gr.get(sysId)) {
+            result.success = false;
+            result.message = "Source record not found.";
+            result.errors.push(result.message);
+            return result;
+        }
+
+        var scriptFields = this.getScriptFields(tableName);
+
+        if (scriptFields.length === 0) {
+            result.message = "No script fields found.";
+            return result;
+        }
+
+        var seenReferences = {};
+
+        for (var i = 0; i < scriptFields.length; i++) {
+
+            var fieldName = scriptFields[i];
+
+            if (!gr.isValidField(fieldName)) {
+                continue;
+            }
+
+            var source = gr.getValue(fieldName) || "";
+
+            if (!source) {
+                continue;
+            }
+
+            var fieldResult = this.analyzeSource(
+                tableName,
+                sysId,
+                fieldName,
+                source
+            );
+
+            if (!fieldResult.success) {
+                result.errors = result.errors.concat(
+                    fieldResult.errors
+                );
+            }
+
+            if (fieldResult.truncated) {
+                result.truncated = true;
+            }
+
+            for (var j = 0; j < fieldResult.references.length; j++) {
+
+                var reference = fieldResult.references[j];
+                var key = reference.table + "|" + reference.sys_id;
+
+                if (!seenReferences[key]) {
+                    seenReferences[key] = true;
+                    result.references.push(reference);
+                }
+            }
+
+            result.manualReview = result.manualReview.concat(
+                fieldResult.manualReview
+            );
+        }
+
+        if (this.meta.errors.length) {
+            result.errors = result.errors.concat(this.meta.errors);
+        }
+
+        // Truncation can never be reported as success.
+        result.success = result.errors.length === 0 && result.truncated === false;
+
+        return result;
+    },
+
+    // =====================================================
+    // 3. ANALYZE SCRIPT SOURCE
+    // =====================================================
+
+    analyzeSource: function (
+        sourceTable,
+        sourceSysId,
+        fieldName,
+        source
+    ) {
+
+        var result = {
+            success: true,
+            references: [],
+            manualReview: [],
+            errors: [],
+            truncated: false
+        };
+
+        if (!source) {
+            return result;
+        }
+
+        if (source.length > this.MAX_SCRIPT_LENGTH) {
+            result.success = false;
+            result.truncated = true;
+            result.errors.push(
+                "Script exceeds maximum supported length."
+            );
+            return result;
+        }
+
+        var lexResult = this._lex(source);
+
+        if (!lexResult.success) {
+            result.success = false;
+            result.truncated = true;
+            result.errors.push(lexResult.error);
+            return result;
+        }
+
+        var tokens = lexResult.tokens;
+
+        if (tokens.length >= this.MAX_TOKENS) {
+            result.success = false;
+            result.truncated = true;
+            result.errors.push(
+                "Script token limit reached."
+            );
+            return result;
+        }
+
+        // B9(b): names declared in this very source are not dependencies.
+        var declared = this._collectDeclaredNames(tokens);
+
+        var candidates = {};
+
+        for (var i = 0; i < tokens.length; i++) {
+
+            var token = tokens[i];
+
+            if (token.type !== "id") {
+                continue;
+            }
+
+            // ---------------------------------------------
+            // A. gs.getProperty("property.name")
+            // ---------------------------------------------
+
+            if (
+                token.value === "gs" &&
+                this._punct(tokens[i + 1], ".") &&
+                this._id(tokens[i + 2], "getProperty") &&
+                this._punct(tokens[i + 3], "(")
+            ) {
+
+                var propertyToken = tokens[i + 4];
+
+                if (
+                    propertyToken &&
+                    propertyToken.type === "string" &&
+                    this._punct(tokens[i + 5], ")")
+                ) {
+
+                    this._addCandidate(
+                        candidates,
+                        "PROPERTY",
+                        propertyToken.value,
+                        "",
+                        "STATIC_PROPERTY",
+                        "HIGH"
+                    );
+
+                } else {
+
+                    result.manualReview.push({
+                        type: "DYNAMIC_PROPERTY",
+                        field: fieldName,
+                        expression: "gs.getProperty(...)",
+                        reason: "Property name is not a static string."
+                    });
+                }
+
+                continue;
+            }
+
+            // ---------------------------------------------
+            // B. new GlideRecord("table")
+            // ---------------------------------------------
+
+            if (token.value === "new") {
+
+                var constructorToken = tokens[i + 1];
+
+                if (
+                    constructorToken &&
+                    (
+                        constructorToken.value === "GlideRecord" ||
+                        constructorToken.value === "GlideRecordSecure"
+                    ) &&
+                    this._punct(tokens[i + 2], "(")
+                ) {
+
+                    var tableToken = tokens[i + 3];
+
+                    if (
+                        tableToken &&
+                        tableToken.type === "string"
+                    ) {
+
+                        this._addCandidate(
+                            candidates,
+                            "TABLE",
+                            tableToken.value,
+                            "",
+                            "GLIDERECORD",
+                            "MEDIUM"
+                        );
+
+                    } else {
+
+                        result.manualReview.push({
+                            type: "DYNAMIC_TABLE",
+                            field: fieldName,
+                            expression: constructorToken.value + "(...)",
+                            reason: "Table name is dynamically determined."
+                        });
+                    }
+
+                    continue;
+                }
+
+                // -----------------------------------------
+                // B9 addition: new GlideAjax("Name")
+                //              new GlideAjax("x_scope.Name")
+                // -----------------------------------------
+
+                if (
+                    constructorToken &&
+                    constructorToken.value === "GlideAjax" &&
+                    this._punct(tokens[i + 2], "(")
+                ) {
+
+                    var ajaxToken = tokens[i + 3];
+
+                    if (ajaxToken && ajaxToken.type === "string") {
+
+                        var ajax = this._splitScopedName(ajaxToken.value);
+
+                        this._addCandidate(
+                            candidates,
+                            "SCRIPT_INCLUDE",
+                            ajax.name,
+                            ajax.scope,
+                            "GLIDE_AJAX",
+                            "HIGH"
+                        );
+
+                    } else {
+
+                        result.manualReview.push({
+                            type: "DYNAMIC_SCRIPT_INCLUDE",
+                            field: fieldName,
+                            expression: "new GlideAjax(...)",
+                            reason: "GlideAjax target is not a static string."
+                        });
+                    }
+
+                    continue;
+                }
+
+                // -----------------------------------------
+                // C. new MyScriptInclude()
+                // D. new x_scope.MyScriptInclude()
+                // -----------------------------------------
+
+                var qualified = this._qualifiedName(
+                    tokens,
+                    i + 1
+                );
+
+                if (
+                    qualified &&
+                    !this._isBuiltIn(qualified.name) &&
+                    !declared[qualified.name]
+                ) {
+
+                    this._addCandidate(
+                        candidates,
+                        "SCRIPT_INCLUDE",
+                        qualified.name,
+                        qualified.scope,
+                        "CONSTRUCTOR",
+                        "HIGH"
+                    );
+                }
+
+                continue;
+            }
+
+            // ---------------------------------------------
+            // E. GlideAjax reference passed as a bare string, e.g.
+            //    ga.addParam('sysparm_name', ...) is runtime detail, but
+            //    GlideAjax('Name') without `new` is still a reference.
+            // ---------------------------------------------
+
+            if (
+                token.value === "GlideAjax" &&
+                this._punct(tokens[i + 1], "(") &&
+                tokens[i + 2] &&
+                tokens[i + 2].type === "string"
+            ) {
+
+                var bare = this._splitScopedName(tokens[i + 2].value);
+
+                this._addCandidate(
+                    candidates,
+                    "SCRIPT_INCLUDE",
+                    bare.name,
+                    bare.scope,
+                    "GLIDE_AJAX",
+                    "HIGH"
+                );
+
+                continue;
+            }
+
+            // ---------------------------------------------
+            // F. MyScriptInclude.myMethod()
+            // G. x_scope.MyScriptInclude.myMethod()
+            // ---------------------------------------------
+
+            var method = this._methodCandidate(tokens, i, declared);
+
+            if (method) {
+
+                this._addCandidate(
+                    candidates,
+                    "SCRIPT_INCLUDE",
+                    method.name,
+                    method.scope,
+                    "METHOD_CALL",
+                    "MEDIUM"
+                );
+            }
+        }
+
+        // Resolve every discovered candidate.
+        for (var key in candidates) {
+
+            if (!candidates.hasOwnProperty(key)) {
+                continue;
+            }
+
+            var candidate = candidates[key];
+
+            if (candidate.type === "PROPERTY") {
+
+                this._resolveProperty(candidate, result);
+
+            } else if (candidate.type === "TABLE") {
+
+                this._resolveTable(candidate, result);
+
+            } else if (candidate.type === "SCRIPT_INCLUDE") {
+
+                this._resolveScriptInclude(candidate, result);
+            }
+        }
+
+        return result;
+    },
+
+    // =====================================================
+    // 4. RESOLVE TABLE REFERENCES
+    // =====================================================
+
+    _resolveTable: function (candidate, result) {
+
+        var gr = new GlideRecord("sys_db_object");
+        gr.addQuery("name", candidate.name);
+        gr.setLimit(2);
+        gr.query();
+
+        var matches = [];
+
+        while (gr.next()) {
+            matches.push({
+                sys_id: String(gr.getUniqueValue()),
+                name: String(gr.getValue("name"))
+            });
+        }
+
+        if (matches.length === 0) {
+
+            result.manualReview.push({
+                type: "TABLE",
+                name: candidate.name,
+                status: "NOT_FOUND",
+                reason: "Table definition was not found on the source instance."
+            });
+
+            return;
+        }
+
+        if (matches.length > 1) {
+
+            result.manualReview.push({
+                type: "TABLE",
+                name: candidate.name,
+                status: "AMBIGUOUS",
+                reason: "Multiple table definitions matched."
+            });
+
+            return;
+        }
+
+        result.references.push({
+            type: "TABLE",
+            table: "sys_db_object",
+            sys_id: matches[0].sys_id,
+            name: matches[0].name,
+            identity: "table|" + matches[0].name,
+            key: "table|" + matches[0].name,
+            reference_kind: candidate.referenceKind,
+            confidence: candidate.confidence,
+            required: false
+        });
+    },
+
+    // =====================================================
+    // 5. RESOLVE SCRIPT INCLUDE REFERENCES
+    // =====================================================
+
+    _resolveScriptInclude: function (candidate, result) {
+
+        var gr = new GlideRecord("sys_script_include");
+
+        var condition = gr.addQuery(
+            "api_name",
+            candidate.name
+        );
+
+        condition.addOrCondition(
+            "name",
+            candidate.name
+        );
+
+        if (candidate.scope) {
+            gr.addQuery("sys_scope.scope", candidate.scope);
+        }
+
+        gr.setLimit(2);
+        gr.query();
+
+        var matches = [];
+
+        while (gr.next()) {
+
+            matches.push({
+                sys_id: String(gr.getUniqueValue()),
+                name: String(gr.getValue("name")),
+                api_name: String(gr.getValue("api_name"))
+            });
+        }
+
+        if (matches.length === 0) {
+
+            result.manualReview.push({
+                type: "SCRIPT_INCLUDE",
+                name: candidate.name,
+                scope: candidate.scope,
+                status: "NOT_FOUND",
+                reason: "Referenced Script Include was not found."
+            });
+
+            return;
+        }
+
+        if (matches.length > 1) {
+
+            result.manualReview.push({
+                type: "SCRIPT_INCLUDE",
+                name: candidate.name,
+                scope: candidate.scope,
+                status: "AMBIGUOUS",
+                reason: "Multiple Script Includes matched."
+            });
+
+            return;
+        }
+
+        var identityResult = this.identityService.getIdentity(
+            "sys_script_include",
+            matches[0].sys_id
+        );
+
+        if (identityResult.status !== "RESOLVED") {
+
+            result.manualReview.push({
+                type: "SCRIPT_INCLUDE",
+                name: candidate.name,
+                table: "sys_script_include",
+                sys_id: matches[0].sys_id,
+                status: identityResult.status,
+                reason: identityResult.message
+            });
+
+            return;
+        }
+
+        result.references.push({
+            type: "SCRIPT_INCLUDE",
+            table: "sys_script_include",
+            sys_id: matches[0].sys_id,
+            name: matches[0].name,
+            api_name: matches[0].api_name,
+            identity: identityResult.identity,
+            key: identityResult.identity,
+            reference_kind: candidate.referenceKind,
+            confidence: candidate.confidence,
+            required: candidate.referenceKind === "CONSTRUCTOR" ||
+                candidate.referenceKind === "GLIDE_AJAX"
+        });
+    },
+
+    // =====================================================
+    // 6. RESOLVE SYSTEM PROPERTY REFERENCES
+    // =====================================================
+
+    _resolveProperty: function (candidate, result) {
+
+        var gr = new GlideRecord("sys_properties");
+        gr.addQuery("name", candidate.name);
+        gr.setLimit(2);
+        gr.query();
+
+        var matches = [];
+
+        while (gr.next()) {
+            matches.push({
+                sys_id: String(gr.getUniqueValue())
+            });
+        }
+
+        if (matches.length === 0) {
+
+            result.manualReview.push({
+                type: "SYSTEM_PROPERTY",
+                name: candidate.name,
+                status: "NOT_FOUND",
+                reason: "System Property was not found."
+            });
+
+            return;
+        }
+
+        if (matches.length > 1) {
+
+            result.manualReview.push({
+                type: "SYSTEM_PROPERTY",
+                name: candidate.name,
+                status: "AMBIGUOUS",
+                reason: "Multiple properties matched."
+            });
+
+            return;
+        }
+
+        var identityResult = this.identityService.getIdentity(
+            "sys_properties",
+            matches[0].sys_id
+        );
+
+        if (identityResult.status !== "RESOLVED") {
+
+            result.manualReview.push({
+                type: "SYSTEM_PROPERTY",
+                name: candidate.name,
+                table: "sys_properties",
+                sys_id: matches[0].sys_id,
+                status: identityResult.status,
+                reason: identityResult.message
+            });
+
+            return;
+        }
+
+        result.references.push({
+            type: "SYSTEM_PROPERTY",
+            table: "sys_properties",
+            sys_id: matches[0].sys_id,
+            name: candidate.name,
+            identity: identityResult.identity,
+            key: identityResult.identity,
+            reference_kind: candidate.referenceKind,
+            confidence: candidate.confidence,
+            required: true
+        });
+    },
+
+    // =====================================================
+    // 7. ADD UNIQUE CANDIDATE
+    // =====================================================
+
+    _addCandidate: function (
+        map,
+        type,
+        name,
+        scope,
+        referenceKind,
+        confidence
+    ) {
+
+        if (!name) {
+            return;
+        }
+
+        var key = type + "|" + scope + "|" + name;
+
+        if (map[key]) {
+
+            // Constructor / GlideAjax references have higher confidence.
+            if (referenceKind === "CONSTRUCTOR" || referenceKind === "GLIDE_AJAX") {
+                map[key].referenceKind = referenceKind;
+                map[key].confidence = "HIGH";
+            }
+
+            return;
+        }
+
+        map[key] = {
+            type: type,
+            name: name,
+            scope: scope,
+            referenceKind: referenceKind,
+            confidence: confidence
+        };
+    },
+
+    // =====================================================
+    // 8. READ QUALIFIED SCRIPT INCLUDE NAME
+    // =====================================================
+
+    _qualifiedName: function (tokens, start) {
+
+        var first = tokens[start];
+
+        if (!first || first.type !== "id") {
+            return null;
+        }
+
+        var name = first.value;
+        var scope = "";
+
+        if (
+            this._punct(tokens[start + 1], ".") &&
+            this._id(tokens[start + 2])
+        ) {
+
+            var prefix = first.value;
+
+            if (prefix === "global" || prefix.indexOf("x_") === 0) {
+                scope = prefix;
+                name = tokens[start + 2].value;
+            }
+        }
+
+        return {
+            name: name,
+            scope: scope
+        };
+    },
+
+    /*
+     * "x_scope.Name" / "global.Name" / "Name" -> {scope, name}
+     */
+    _splitScopedName: function (value) {
+
+        var raw = String(value || "");
+        var dot = raw.lastIndexOf(".");
+
+        if (dot > 0) {
+            return {
+                scope: raw.substring(0, dot),
+                name: raw.substring(dot + 1)
+            };
+        }
+
+        return {
+            scope: "",
+            name: raw
+        };
+    },
+
+    // =====================================================
+    // 9. DETECT STATIC METHOD CALLS (B9)
+    // =====================================================
+
+    _methodCandidate: function (tokens, index, declared) {
+
+        var first = tokens[index];
+        var locals = declared || {};
+
+        if (!first || first.type !== "id") {
+            return null;
+        }
+
+        // Ignore identifiers that are already preceded by a dot.
+        if (this._punct(tokens[index - 1], ".")) {
+            return null;
+        }
+
+        // MyScriptInclude.myMethod()
+        if (
+            this._punct(tokens[index + 1], ".") &&
+            this._id(tokens[index + 2]) &&
+            this._punct(tokens[index + 3], "(")
+        ) {
+
+            if (!this._isClassLike(first.value)) {
+                return null;
+            }
+
+            if (this._isBuiltIn(first.value) || locals[first.value]) {
+                return null;
+            }
+
+            return {
+                name: first.value,
+                scope: ""
+            };
+        }
+
+        // x_scope.MyScriptInclude.myMethod()
+        if (
+            (
+                first.value === "global" ||
+                first.value.indexOf("x_") === 0
+            ) &&
+            this._punct(tokens[index + 1], ".") &&
+            this._id(tokens[index + 2]) &&
+            this._punct(tokens[index + 3], ".") &&
+            this._id(tokens[index + 4]) &&
+            this._punct(tokens[index + 5], "(")
+        ) {
+
+            var scoped = tokens[index + 2].value;
+
+            if (!this._isClassLike(scoped) || this._isBuiltIn(scoped)) {
+                return null;
+            }
+
+            return {
+                name: scoped,
+                scope: first.value
+            };
+        }
+
+        return null;
+    },
+
+    /*
+     * B9(a) Script Include / class names start with an uppercase letter.
+     * Local variables (queue, result, gr, ...) therefore never qualify.
+     */
+    _isClassLike: function (name) {
+
+        if (!name) {
+            return false;
+        }
+
+        var first = String(name).charAt(0);
+
+        return first >= "A" && first <= "Z";
+    },
+
+    /*
+     * B9(b) Identifiers declared in this source: `var X`, `function X`,
+     * function parameters and object property keys. Over-collecting here is
+     * safe -- it only removes candidates that are provably local.
+     */
+    _collectDeclaredNames: function (tokens) {
+
+        var names = {};
+        var i = 0;
+
+        while (i < tokens.length) {
+
+            var token = tokens[i];
+
+            if (token.type !== "id") {
+                i++;
+                continue;
+            }
+
+            if (token.value === "var" || token.value === "let" ||
+                token.value === "const") {
+
+                i = this._collectDeclarators(tokens, i + 1, names);
+                continue;
+            }
+
+            if (token.value === "function") {
+
+                var k = i + 1;
+
+                if (this._id(tokens[k])) {
+                    names[tokens[k].value] = true;
+                    k++;
+                }
+
+                if (this._punct(tokens[k], "(")) {
+
+                    k++;
+
+                    while (tokens[k] && !this._punct(tokens[k], ")")) {
+
+                        if (tokens[k].type === "id") {
+                            names[tokens[k].value] = true;
+                        }
+
+                        k++;
+                    }
+                }
+
+                i = k + 1;
+                continue;
+            }
+
+            if (token.value === "catch" && this._punct(tokens[i + 1], "(") &&
+                this._id(tokens[i + 2])) {
+
+                names[tokens[i + 2].value] = true;
+                i += 3;
+                continue;
+            }
+
+            // Object property key: `Name:`
+            if (this._punct(tokens[i + 1], ":")) {
+                names[token.value] = true;
+            }
+
+            i++;
+        }
+
+        return names;
+    },
+
+    /*
+     * Collect `a`, `b` from `var a = ..., b = ...;` stopping at the statement
+     * end. Depth tracking keeps commas inside calls/literals out of scope.
+     */
+    _collectDeclarators: function (tokens, start, names) {
+
+        var i = start;
+        var depth = 0;
+        var expectName = true;
+
+        while (i < tokens.length) {
+
+            var token = tokens[i];
+
+            if (token.type === "punct") {
+
+                if (token.value === "(" || token.value === "[" ||
+                    token.value === "{") {
+                    depth++;
+                } else if (token.value === ")" || token.value === "]" ||
+                    token.value === "}") {
+
+                    if (depth === 0) {
+                        return i;
+                    }
+
+                    depth--;
+                } else if (token.value === ";" && depth === 0) {
+                    return i + 1;
+                } else if (token.value === "," && depth === 0) {
+                    expectName = true;
+                }
+
+                i++;
+                continue;
+            }
+
+            if (token.type === "id" && expectName) {
+                names[token.value] = true;
+                expectName = false;
+            }
+
+            i++;
+        }
+
+        return i;
+    },
+
+    // =====================================================
+    // 10. BUILT-IN NAMES TO IGNORE (B9c)
+    // =====================================================
+
+    _isBuiltIn: function (name) {
+
+        return !!this.BUILT_INS[name];
+    },
+
+    // =====================================================
+    // 11. JAVASCRIPT LEXER -- comments and string literals are
+    //     stripped/tokenised here on purpose. Do not change.
+    // =====================================================
+
+    _lex: function (source) {
+
+        var tokens = [];
+        var i = 0;
+        var length = source.length;
+
+        while (i < length && tokens.length < this.MAX_TOKENS) {
+
+            var ch = source.charAt(i);
+            var next = source.charAt(i + 1);
+
+            // Whitespace
+            if (/\s/.test(ch)) {
+                i++;
+                continue;
+            }
+
+            // Single-line comment: //
+            if (ch === "/" && next === "/") {
+
+                i += 2;
+
+                while (i < length && source.charAt(i) !== "\n") {
+                    i++;
+                }
+
+                continue;
+            }
+
+            // Multi-line comment: /* ... */
+            if (ch === "/" && next === "*") {
+
+                i += 2;
+
+                while (
+                    i < length &&
+                    !(
+                        source.charAt(i) === "*" &&
+                        source.charAt(i + 1) === "/"
+                    )
+                ) {
+                    i++;
+                }
+
+                if (i < length) {
+                    i += 2;
+                }
+
+                continue;
+            }
+
+            // String literals
+            if (ch === "'" || ch === '"') {
+
+                var quote = ch;
+                var value = "";
+
+                i++;
+
+                while (i < length) {
+
+                    ch = source.charAt(i);
+
+                    // Escaped character
+                    if (ch === "\\") {
+
+                        if (i + 1 < length) {
+                            value += source.charAt(i + 1);
+                            i += 2;
+                            continue;
+                        }
+                    }
+
+                    if (ch === quote) {
+                        i++;
+                        break;
+                    }
+
+                    value += ch;
+                    i++;
+                }
+
+                tokens.push({
+                    type: "string",
+                    value: value
+                });
+
+                continue;
+            }
+
+            // Identifiers
+            if (/[A-Za-z_$]/.test(ch)) {
+
+                var identifier = "";
+
+                while (
+                    i < length &&
+                    /[A-Za-z0-9_$]/.test(source.charAt(i))
+                ) {
+                    identifier += source.charAt(i);
+                    i++;
+                }
+
+                tokens.push({
+                    type: "id",
+                    value: identifier
+                });
+
+                continue;
+            }
+
+            // Punctuation and operators
+            tokens.push({
+                type: "punct",
+                value: ch
+            });
+
+            i++;
+        }
+
+        return {
+            success: tokens.length < this.MAX_TOKENS,
+            tokens: tokens,
+            error: tokens.length >= this.MAX_TOKENS ?
+                "Script token limit reached." : ""
+        };
+    },
+
+    // =====================================================
+    // 12. TOKEN HELPERS
+    // =====================================================
+
+    _id: function (token, expected) {
+
+        return !!token &&
+            token.type === "id" &&
+            (!expected || token.value === expected);
+    },
+
+    _punct: function (token, expected) {
+
+        return !!token &&
+            token.type === "punct" &&
+            token.value === expected;
+    },
+
+    type: "IDGScriptAnalyzer"
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:41:14</sys_created_on>
+        <sys_id>afb75852837813100b951896feaad3b5</sys_id>
+        <sys_mod_count>2</sys_mod_count>
+        <sys_name>IDGScriptAnalyzer</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_afb75852837813100b951896feaad3b5</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-01 08:33:28</sys_updated_on>
+    </sys_script_include>
+</record_update>
