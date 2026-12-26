@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?><database>
+    <element attributes="enforce_dot_walk_cross_scope_access=true" audit="true" db_object_id="3a9ce1be33424429b44ecbd2a5b1f38e" extends="task" label="IDG Dependency Scan" name="x_2331182_intell_0_scan" type="collection">
+        <element attributes="edge_encryption_enabled=true" default="0" label="Included Dependencies" max_length="30" name="included_dependencies" type="integer"/>
+        <element label="Completed" max_length="30" name="completed" read_only="true" read_only_option="instance_configured" type="glide_date_time"/>
+        <element label="Started" max_length="30" name="started" read_only="true" read_only_option="instance_configured" type="glide_date_time"/>
+        <element attributes="edge_encryption_enabled=true" label="Error Details" max_length="8000" name="error_details" read_only="true" read_only_option="instance_configured" type="multi_two_lines"/>
+        <element attributes="edge_encryption_enabled=true" default="0" label="Manual Review Count" max_length="30" name="manual_review_count" type="integer"/>
+        <element attributes="edge_encryption_enabled=true" default="0" label="Missing Dependencies" max_length="30" name="missing_dependencies" type="integer"/>
+        <element attributes="edge_encryption_enabled=true" default="0" label="Outdated Dependencies" max_length="30" name="outdated_dependencies" type="integer"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Root Update Set" max_length="32" name="root_update_set" reference="sys_update_set" reference_cascade_rule="restrict" type="reference"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Target Environment" max_length="32" name="target_environment" reference="x_2331182_intell_0_env" reference_cascade_rule="restrict" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" default="0" label="Total Dependencies" max_length="30" name="total_dependencies" type="integer"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="unknown" label="Readiness" max_length="40" name="readiness" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Ready with Warnings" sequence="2" value="ready_with_warnings"/>
+                <element inactive_on_update="false" label="Blocked" sequence="4" value="blocked"/>
+                <element inactive_on_update="false" label="Unknown" sequence="0" value="unknown"/>
+                <element inactive_on_update="false" label="Action Required" sequence="3" value="action_required"/>
+                <element inactive_on_update="false" label="Ready" sequence="1" value="ready"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Requested By" max_length="32" name="requested_by" reference="sys_user" reference_cascade_rule="none" type="reference"/>
+    </element>
+</database>

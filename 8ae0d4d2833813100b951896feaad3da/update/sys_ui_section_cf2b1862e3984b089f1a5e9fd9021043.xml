@@ -1,0 +1,393 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_ui_section caption="Dependency Finding" section_id="cf2b1862e3984b089f1a5e9fd9021043" sys_domain="global" table="x_2331182_intell_0_finding" version="3" view="">
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>0</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>a2cb58697b074073825cb8e56d40aa87</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>scan</element>
+            <position>1</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>952b1898011941bd9b653c399a721dc8</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>source_update_xml</element>
+            <position>2</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>4137c82a564147f88ac20acb7d5d2548</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>source_record_table</element>
+            <position>3</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>b920798b192d451d978c0dd31cf1479f</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>source_record_identity</element>
+            <position>4</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>a772100665b849589e1ab8c03fe954ac</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_table</element>
+            <position>5</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>e43e2b28447341cfb9f310822408b2c9</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_name</element>
+            <position>6</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>014a555d8abf48a3bc3bf75819a8be23</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_sys_id</element>
+            <position>7</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>532d647dc24545079083bb53e7ad0451</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>dependency_identity</element>
+            <position>8</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>e6e5a930be0b4b2bbb004d22a444478e</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>9</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>656856897e174da4bd06b8521d389f1f</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>discovery_method</element>
+            <position>10</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>7cc321d40074476aa81728aea576798c</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>confidence</element>
+            <position>11</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>5e0d7160ecd14b78bf4471a13d533039</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>package_status</element>
+            <position>12</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>0735c6e0a35749c8bb4efafd9d209e27</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>target_status</element>
+            <position>13</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>060e4f3c114c4d328eb1f9c605ec2e6e</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>recommendation</element>
+            <position>14</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>853e82952b8448f3b994c7d285bd141b</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>capture_allowed</element>
+            <position>15</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>868d2899a0db4919bab61ccc9c3d1c33</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>decision</element>
+            <position>16</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>d2e7781f5e544a03a7043c5baac82087</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>destination_update_set</element>
+            <position>17</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>ca7ad6d30c9442088b27408eaef817ea</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>18</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>7ba5e75eedf240df8df93a33aa42a39c</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>decision_reason</element>
+            <position>19</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>fa22204151df44a9ad4632a519c15353</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.begin_split</element>
+            <position>20</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>1e38c6fd7c9449d495c360fb332ffd81</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.begin_split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>source_fingerprint</element>
+            <position>21</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>2f17836ec0e84c06aede5d2733f75b24</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>package_fingerprint</element>
+            <position>22</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>a90859f41b764dfba47a2c7996faa705</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.split</element>
+            <position>23</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>cbaa068a765e48c2a328b8d963a8c54a</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.split</type>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>target_fingerprint</element>
+            <position>24</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>5ecbd97673504f7fa0870e90215d2a70</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type/>
+        </sys_ui_element>
+        <sys_ui_element action="INSERT_OR_UPDATE">
+            <element>.end_split</element>
+            <position>25</position>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 20:23:45</sys_created_on>
+            <sys_id>a59982901a4f4366a352d6a2c686c2fc</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_ui_formatter/>
+            <sys_ui_section caption="Dependency Finding" display_value="Dependency Finding" name="x_2331182_intell_0_finding" sys_domain="global" view="Default view">cf2b1862e3984b089f1a5e9fd9021043</sys_ui_section>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 20:23:45</sys_updated_on>
+            <sys_user/>
+            <type>.end_split</type>
+        </sys_ui_element>
+        <sys_ui_section action="INSERT_OR_UPDATE">
+            <caption>Dependency Finding</caption>
+            <header>false</header>
+            <name>x_2331182_intell_0_finding</name>
+            <roles/>
+            <sys_class_name>sys_ui_section</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:24</sys_created_on>
+            <sys_domain>global</sys_domain>
+            <sys_domain_path>/</sys_domain_path>
+            <sys_id>cf2b1862e3984b089f1a5e9fd9021043</sys_id>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>x_2331182_intell_0_finding</sys_name>
+            <sys_overrides/>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_ui_section_cf2b1862e3984b089f1a5e9fd9021043</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:24</sys_updated_on>
+            <sys_user/>
+            <title>false</title>
+            <view display_value="Default view" name="NULL">Default view</view>
+            <view_name/>
+        </sys_ui_section>
+    </sys_ui_section>
+</record_update>

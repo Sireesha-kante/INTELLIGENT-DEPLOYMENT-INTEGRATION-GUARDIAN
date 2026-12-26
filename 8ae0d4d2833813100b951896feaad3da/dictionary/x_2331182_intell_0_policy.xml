@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?><database>
+    <element attributes="enforce_dot_walk_cross_scope_access=true" audit="true" db_object_id="4f893659783f4673aec8dd3446983a23" extends="task" label="IDG Dependency Policy" name="x_2331182_intell_0_policy" type="collection">
+        <element attributes="edge_encryption_enabled=true" default="100" hint="Lower runs first. Named policy_priority so it does not collide with task.priority." label="Priority" max_length="30" name="policy_priority" type="integer"/>
+        <element display="true" label="Policy Name" mandatory="true" max_length="100" name="policy_name" type="string"/>
+        <element attributes="edge_encryption_enabled=true" label="Capture Allowed" max_length="30" name="capture_allowed" type="boolean"/>
+        <element hint="Field used when Discovery Method is REFERENCE." label="Reference Field" max_length="80" name="reference_field" type="string"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="SCRIPT" label="Discovery Method" max_length="40" name="discovery_method" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="REFERENCE" sequence="1" value="REFERENCE"/>
+                <element inactive_on_update="false" label="SCRIPT" sequence="0" value="SCRIPT"/>
+                <element inactive_on_update="false" label="SPECIAL_HANDLER" sequence="3" value="SPECIAL_HANDLER"/>
+                <element inactive_on_update="false" label="RELATED_CONFIG" sequence="2" value="RELATED_CONFIG"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="other" label="Dependency Category" max_length="40" name="dependency_category" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="UI" sequence="2" value="ui"/>
+                <element inactive_on_update="false" label="Dictionary" sequence="3" value="dictionary"/>
+                <element inactive_on_update="false" label="Other" sequence="5" value="other"/>
+                <element inactive_on_update="false" label="Catalog" sequence="1" value="catalog"/>
+                <element inactive_on_update="false" label="Script" sequence="0" value="script"/>
+                <element inactive_on_update="false" label="Property" sequence="4" value="property"/>
+            </choice>
+        </element>
+        <element hint="Table the dependency is expected to live in, for example sys_script_include." label="Dependency Table" max_length="80" name="dependency_table" type="string"/>
+        <element hint="Table the scanner is walking from, for example sys_script." label="Parent Table" max_length="80" name="parent_table" type="string"/>
+        <element hint="Optional condition identifier resolved server-side. Not a user-supplied query." label="Required Condition" max_length="100" name="required_condition" type="string"/>
+    </element>
+</database>

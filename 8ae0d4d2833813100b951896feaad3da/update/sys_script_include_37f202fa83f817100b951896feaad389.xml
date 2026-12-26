@@ -1,0 +1,887 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGFingerprintService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGFingerprintService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGFingerprintService = Class.create();
+
+/*
+ * IDGFingerprintService
+ *
+ * Deterministic configuration fingerprint, comparable ACROSS INSTANCES.
+ *
+ * PUBLIC CONTRACT (unchanged):
+ *   buildCanonical(gr)
+ *   getFingerprintFromRecord(gr)
+ *   getRecordFingerprint(table, sysId)
+ *
+ * Fingerprint result shape:
+ *   { success, status, table, sys_id, fingerprint, canonical,
+ *     unverified_fields: [], excluded_fields: [], error }
+ *   status: CALCULATED | UNVERIFIED | UNSUPPORTED | ERROR
+ *
+ * A fingerprint whose status is NOT 'CALCULATED' must never be treated as
+ * comparable by a caller: either a field could not be made instance independent
+ * (UNVERIFIED) or the table could not be fingerprinted at all.
+ *
+ * Rules:
+ *  - FIELD SELECTION comes from IDGFingerprintPolicyService (sys_dictionary
+ *    driven). Never GlideRecord.getFields() (blocked in scope) and never "every
+ *    column".
+ *  - ORDERING is deterministic: fields sorted by element name with a plain byte
+ *    comparison (no locale).
+ *  - NORMALISATION: null, undefined and '' all collapse to the same canonical
+ *    empty token; CRLF/CR -> LF; trailing whitespace trimmed; booleans -> '0'/'1';
+ *    numeric types via String(Number(v)).
+ *  - REFERENCES are replaced by the referenced record's LOGICAL IDENTITY from
+ *    IDGDependencyIdentity. If an identity cannot be resolved the whole result
+ *    is marked UNVERIFIED and the field is listed in unverified_fields -- the raw
+ *    sys_id is NEVER hashed, because that would guarantee false cross-instance
+ *    mismatches.
+ *  - HASH is a pure-JavaScript SHA-256 (below). GlideDigest is not a native
+ *    scoped API, so it is never used: source and target must compute
+ *    byte-identical digests on any instance.
+ */
+IDGFingerprintService.prototype = {
+
+    initialize: function () {
+        this.policyService = new IDGFingerprintPolicyService();
+        this.identityService = new IDGDependencyIdentity();
+
+        /*
+         * ALGORITHM_VERSION identifies the CANONICALISATION + HASH algorithm.
+         *
+         *   >>> BUMP THIS WHENEVER ANY OF THESE CHANGE <<<
+         *       - the normalisation rules in _normalise
+         *       - EMPTY_TOKEN or UNVERIFIED_MARKER
+         *       - the reference substitution format ('identity:' + identity)
+         *       - field ordering or the canonical JSON shape
+         *       - the hash function itself
+         *
+         * Two fingerprints are only comparable when BOTH the algorithm version
+         * AND the effective policy version match. See compareFingerprints().
+         */
+        this.ALGORITHM_VERSION = '1.0.0';
+
+        // Single canonical token for null / undefined / empty string.
+        this.EMPTY_TOKEN = '__IDG_EMPTY__';
+        this.UNVERIFIED_MARKER = '__IDG_UNVERIFIED_REFERENCE__';
+
+        // sys_update_xml payload actions that carry no configuration to hash.
+        this.NON_FINGERPRINTABLE_ACTIONS = { DELETE: true };
+
+        this.MAX_PAYLOAD_BYTES = 5000000;
+
+        this.NUMERIC_TYPES = {
+            integer: true,
+            decimal: true,
+            float: true,
+            longint: true,
+            percent_complete: true
+        };
+    },
+
+    /*
+     * Deterministic canonical document for one record.
+     * -> { success, canonical, fields, excluded_fields, unverified_fields,
+     *      excluded, unverified, errors }
+     */
+    buildCanonical: function (record) {
+        var result = {
+            success: false,
+            canonical: '',
+            fields: 0,
+            excluded_fields: [],
+            unverified_fields: [],
+            errors: []
+        };
+
+        if (!record) {
+            result.errors.push('Invalid GlideRecord provided.');
+            return this._withAliases(result);
+        }
+
+        var table;
+
+        try {
+            if (!record.isValidRecord()) {
+                result.errors.push('Invalid GlideRecord provided.');
+                return this._withAliases(result);
+            }
+
+            table = String(record.getTableName());
+        } catch (ex) {
+            result.errors.push('Invalid GlideRecord provided: ' + this._message(ex));
+            return this._withAliases(result);
+        }
+
+        /*
+         * Delegates to the SHARED canonical builder. The live-record path and
+         * the package-payload path both run _canonicalFromAccessor, so their
+         * field selection, ordering, normalisation, reference substitution and
+         * canonical JSON shape are the SAME CODE rather than two
+         * implementations that happen to agree. This is what makes
+         * package-versus-live parity structural.
+         */
+        return this._withAliases(this._canonicalFromAccessor(table, {
+            has: function (field) {
+                return record.isValidField(field);
+            },
+            get: function (field) {
+                return record.getValue(field);
+            }
+        }, result));
+    },
+
+    /*
+     * THE single canonical builder. `accessor` supplies raw values:
+     *   has(field) -> is this field readable at all
+     *   get(field) -> raw string value, or null/'' when absent
+     *
+     * Callers: buildCanonical (live GlideRecord) and _canonicalFromPayload
+     * (sys_update_xml payload). Never duplicate this logic.
+     */
+    _canonicalFromAccessor: function (table, accessor, result) {
+        result = result || {
+            success: false,
+            canonical: '',
+            fields: 0,
+            excluded_fields: [],
+            unverified_fields: [],
+            errors: []
+        };
+
+        var policy = this.policyService.getFingerprintFields(table);
+
+        if (policy.errors && policy.errors.length) {
+            result.errors = result.errors.concat(policy.errors);
+        }
+
+        result.excluded_fields = policy.excluded || [];
+        result.policy_version = policy.policy_version || this.policyService.POLICY_VERSION;
+        result.algorithm_version = this.ALGORITHM_VERSION;
+
+        if (!policy.fields.length) {
+            result.errors.push('No configuration-significant fields found for ' + table + '.');
+            return result;
+        }
+
+        var values = [];
+
+        for (var i = 0; i < policy.fields.length; i++) {
+            var descriptor = policy.fields[i];
+            var fieldName = descriptor.element;
+
+            if (!accessor.has(fieldName)) {
+                continue;
+            }
+
+            var raw = accessor.get(fieldName);
+            var value;
+
+            if (descriptor.internal_type === 'reference' && descriptor.reference &&
+                raw !== null && raw !== undefined && String(raw) !== '') {
+
+                var identity = this.identityService.getIdentity(descriptor.reference, String(raw));
+
+                if (identity && identity.status === 'RESOLVED') {
+                    value = 'identity:' + identity.identity;
+                } else {
+                    value = this.UNVERIFIED_MARKER;
+
+                    result.unverified_fields.push({
+                        element: fieldName,
+                        reference_table: descriptor.reference,
+                        status: identity ? identity.status : 'UNRESOLVED',
+                        message: identity ? identity.message : 'Identity service returned no result.'
+                    });
+                }
+            } else {
+                value = this._normalise(raw, descriptor.internal_type);
+            }
+
+            values.push({ field: fieldName, value: value });
+        }
+
+        values.sort(function (a, b) {
+            if (a.field === b.field) {
+                return 0;
+            }
+
+            return a.field < b.field ? -1 : 1;
+        });
+
+        result.fields = values.length;
+        result.canonical = JSON.stringify(values);
+        result.success = true;
+
+        return result;
+    },
+
+    /*
+     * SHA-256 fingerprint for an existing GlideRecord.
+     */
+    getFingerprintFromRecord: function (record) {
+        var result = {
+            success: false,
+            status: 'ERROR',
+            table: '',
+            sys_id: '',
+            fingerprint: '',
+            canonical: '',
+            unverified_fields: [],
+            excluded_fields: [],
+            algorithm_version: this.ALGORITHM_VERSION,
+            policy_version: '',
+            error: ''
+        };
+
+        if (!record) {
+            result.error = 'Invalid GlideRecord provided.';
+            return result;
+        }
+
+        try {
+            if (!record.isValidRecord()) {
+                result.error = 'Invalid GlideRecord provided.';
+                return result;
+            }
+
+            result.table = String(record.getTableName());
+            result.sys_id = String(record.getUniqueValue());
+        } catch (ex) {
+            result.error = 'Invalid GlideRecord provided: ' + this._message(ex);
+            return result;
+        }
+
+        var canonicalResult = this.buildCanonical(record);
+
+        result.unverified_fields = canonicalResult.unverified_fields || [];
+        result.excluded_fields = canonicalResult.excluded_fields || [];
+        result.policy_version = canonicalResult.policy_version ||
+            this.policyService.getEffectivePolicyVersion(result.table);
+        result.algorithm_version = this.ALGORITHM_VERSION;
+
+        if (!canonicalResult.success) {
+            result.status = 'UNSUPPORTED';
+            result.error = (canonicalResult.errors || []).join('; ');
+            return result;
+        }
+
+        try {
+            result.fingerprint = this.sha256(canonicalResult.canonical);
+
+            if (!result.fingerprint) {
+                result.status = 'ERROR';
+                result.error = 'SHA-256 calculation returned empty.';
+                return result;
+            }
+
+            result.canonical = canonicalResult.canonical;
+            result.success = true;
+            result.status = result.unverified_fields.length ? 'UNVERIFIED' : 'CALCULATED';
+
+            if (result.status === 'UNVERIFIED') {
+                result.error = 'Unresolvable reference identities: ' +
+                    this._fieldNames(result.unverified_fields).join(', ') +
+                    '. Fingerprint is not comparable across instances.';
+            }
+        } catch (ex) {
+            result.status = 'ERROR';
+            result.error = this._message(ex);
+        }
+
+        return result;
+    },
+
+    /*
+     * SHA-256 fingerprint for one local record by table + sys_id.
+     */
+    getRecordFingerprint: function (table, sysId) {
+        var result = {
+            success: false,
+            status: 'ERROR',
+            table: table ? String(table) : '',
+            sys_id: sysId ? String(sysId) : '',
+            fingerprint: '',
+            canonical: '',
+            unverified_fields: [],
+            excluded_fields: [],
+            algorithm_version: this.ALGORITHM_VERSION,
+            policy_version: '',
+            error: ''
+        };
+
+        if (!result.table || !result.sys_id) {
+            result.error = 'Table and sys_id are required.';
+            return result;
+        }
+
+        var gr;
+
+        try {
+            gr = new GlideRecord(result.table);
+
+            if (!gr.isValid()) {
+                result.status = 'UNSUPPORTED';
+                result.error = 'Table is not available in this scope: ' + result.table;
+                return result;
+            }
+
+            if (!gr.get(result.sys_id)) {
+                result.status = 'UNSUPPORTED';
+                result.error = 'Source record not found.';
+                return result;
+            }
+        } catch (ex) {
+            // Security exceptions are surfaced, never swallowed.
+            result.status = 'ERROR';
+            result.error = 'Cannot read ' + result.table + ': ' + this._message(ex);
+            return result;
+        }
+
+        return this.getFingerprintFromRecord(gr);
+    },
+
+    /*
+     * ============================================================
+     * PACKAGE-PAYLOAD FINGERPRINT
+     * ============================================================
+     *
+     * Fingerprint of a record AS CAPTURED in an Update Set, taken from
+     * sys_update_xml.payload. This is the third state IDG compares:
+     *
+     *   source_fingerprint  = the record as it exists on DEV right now
+     *   package_fingerprint = the version frozen into the Update Set
+     *   target_fingerprint  = the record as it exists on the target
+     *
+     * A package fingerprint that differs from the source fingerprint means the
+     * captured payload is STALE and must be re-captured, even if the target
+     * happens to match the stale copy.
+     *
+     * PARITY: this runs _canonicalFromAccessor -- the same code the live path
+     * uses -- so the field list, ordering, normalisation, reference
+     * substitution and canonical shape cannot drift apart.
+     *
+     * Values are read through XMLDocument2 so XML entities (&lt; &amp; &quot;
+     * &#13; ...) are decoded before normalisation. Structural facts (table
+     * name, action, record count) are read from the raw payload, which is
+     * machine-generated and has a fixed shape.
+     *
+     * -> { success, status, table, sys_id, fingerprint, canonical,
+     *      unverified_fields, excluded_fields, algorithm_version,
+     *      policy_version, update_xml, payload_action, error }
+     *    status: CALCULATED | UNVERIFIABLE | UNSUPPORTED | ERROR
+     *
+     * UNVERIFIABLE is returned (never a guess) when the payload is empty,
+     * unparseable, not the supported single-record shape, a DELETE, carries an
+     * unresolvable table, or contains a reference whose logical identity cannot
+     * be resolved.
+     */
+    getPackageFingerprint: function (updateXml) {
+        var result = {
+            success: false,
+            status: 'UNVERIFIABLE',
+            table: '',
+            sys_id: '',
+            fingerprint: '',
+            canonical: '',
+            unverified_fields: [],
+            excluded_fields: [],
+            algorithm_version: this.ALGORITHM_VERSION,
+            policy_version: '',
+            update_xml: '',
+            payload_action: '',
+            error: ''
+        };
+
+        var gr = null;
+
+        try {
+            if (!updateXml) {
+                result.error = 'An sys_update_xml sys_id or GlideRecord is required.';
+                return result;
+            }
+
+            if (typeof updateXml === 'string') {
+                gr = new GlideRecord('sys_update_xml');
+
+                if (!gr.isValid()) {
+                    result.status = 'UNSUPPORTED';
+                    result.error = 'sys_update_xml is not readable in this scope.';
+                    return result;
+                }
+
+                if (!gr.get(String(updateXml))) {
+                    result.error = 'sys_update_xml record not found: ' + String(updateXml);
+                    return result;
+                }
+            } else {
+                gr = updateXml;
+            }
+
+            result.update_xml = String(gr.getUniqueValue());
+        } catch (ex) {
+            // Security exceptions are surfaced, never swallowed.
+            result.status = 'ERROR';
+            result.error = 'Cannot read sys_update_xml: ' + this._message(ex);
+            return result;
+        }
+
+        var payload = '';
+
+        try {
+            payload = String(gr.getValue('payload') || '');
+        } catch (ex2) {
+            result.status = 'ERROR';
+            result.error = 'Cannot read payload: ' + this._message(ex2);
+            return result;
+        }
+
+        if (!payload) {
+            result.error = 'Update XML payload is empty, so the captured ' +
+                'configuration cannot be fingerprinted.';
+            return result;
+        }
+
+        if (payload.length > this.MAX_PAYLOAD_BYTES) {
+            result.error = 'Update XML payload exceeds the supported size (' +
+                payload.length + ' chars), so it was not fingerprinted.';
+            return result;
+        }
+
+        // More than one embedded record_update: the intended record is ambiguous.
+        var updateCount = payload.split('<record_update').length - 1;
+
+        if (updateCount > 1) {
+            result.error = 'Payload contains ' + updateCount + ' embedded records, so the ' +
+                'intended record cannot be identified unambiguously.';
+            return result;
+        }
+
+        if (updateCount === 0) {
+            result.error = 'Payload is not in the supported <record_update> shape.';
+            return result;
+        }
+
+        // Table: prefer the record_update @table attribute.
+        var tableMatch = payload.match(/<record_update[^>]*\stable="([A-Za-z0-9_]+)"/);
+        var tableName = tableMatch ? tableMatch[1] : '';
+
+        if (!tableName) {
+            var firstChild = payload.match(/<record_update[^>]*>\s*<([A-Za-z0-9_]+)/);
+            tableName = firstChild ? firstChild[1] : '';
+        }
+
+        if (!tableName) {
+            result.error = 'Payload does not declare a table, so it cannot be fingerprinted.';
+            return result;
+        }
+
+        result.table = tableName;
+
+        var meta = this.policyService.meta;
+
+        if (meta && typeof meta.tableExists === 'function' && !meta.tableExists(tableName)) {
+            result.status = 'UNSUPPORTED';
+            result.error = 'Payload table does not exist on this instance: ' + tableName;
+            return result;
+        }
+
+        // Action: a DELETE carries no configuration to fingerprint.
+        var actionMatch = payload.match(
+            new RegExp('<' + tableName + '[^>]*\\saction="([A-Za-z_]+)"'));
+
+        result.payload_action = actionMatch ? actionMatch[1] : '';
+
+        if (result.payload_action &&
+            this.NON_FINGERPRINTABLE_ACTIONS[String(result.payload_action).toUpperCase()]) {
+            result.error = 'Payload action is ' + result.payload_action +
+                ', which carries no configuration to fingerprint.';
+            return result;
+        }
+
+        var sysIdMatch = payload.match(/<sys_id>([^<]*)<\/sys_id>/);
+        result.sys_id = sysIdMatch ? sysIdMatch[1] : '';
+
+        // Parse for ENTITY-DECODED values.
+        var doc;
+
+        try {
+            doc = new XMLDocument2();
+
+            if (!doc.parseXML(payload)) {
+                result.error = 'Update XML payload could not be parsed as XML.';
+                return result;
+            }
+        } catch (ex3) {
+            result.status = 'ERROR';
+            result.error = 'XML parsing is unavailable or failed: ' + this._message(ex3);
+            return result;
+        }
+
+        var rootMatch = payload.match(/<\s*([A-Za-z0-9_]+)/);
+        var rootName = rootMatch ? rootMatch[1] : 'record_update';
+        var basePath = '/' + rootName + '/' + tableName + '/';
+        var self = this;
+
+        /*
+         * Payload accessor. has() is true for every policy field so the field
+         * SET matches the live path exactly; a field absent from the payload
+         * yields '' and therefore collapses to the same EMPTY_TOKEN the live
+         * path uses for null/''. Absent and present-but-empty are deliberately
+         * indistinguishable.
+         */
+        var canonical;
+
+        try {
+            canonical = this._canonicalFromAccessor(tableName, {
+                has: function () {
+                    return true;
+                },
+                get: function (field) {
+                    try {
+                        var text = doc.getNodeText(basePath + field);
+
+                        return (text === null || text === undefined) ? '' : String(text);
+                    } catch (exField) {
+                        self._lastFieldError = self._message(exField);
+                        return '';
+                    }
+                }
+            });
+        } catch (ex4) {
+            result.status = 'ERROR';
+            result.error = 'Canonicalisation failed: ' + this._message(ex4);
+            return result;
+        }
+
+        result.excluded_fields = canonical.excluded_fields || [];
+        result.unverified_fields = canonical.unverified_fields || [];
+        result.policy_version = canonical.policy_version || '';
+
+        if (!canonical.success) {
+            result.status = 'UNSUPPORTED';
+            result.error = (canonical.errors || []).join('; ');
+            return result;
+        }
+
+        // An unresolvable reference means the two canonical forms cannot match.
+        if (result.unverified_fields.length) {
+            result.canonical = canonical.canonical;
+            result.error = 'Unresolvable reference identities in the captured payload: ' +
+                this._fieldNames(result.unverified_fields).join(', ') +
+                '. The package fingerprint is not comparable.';
+            return result;
+        }
+
+        try {
+            result.fingerprint = this.sha256(canonical.canonical);
+
+            if (!result.fingerprint) {
+                result.status = 'ERROR';
+                result.error = 'SHA-256 calculation returned empty.';
+                return result;
+            }
+
+            result.canonical = canonical.canonical;
+            result.success = true;
+            result.status = 'CALCULATED';
+        } catch (ex5) {
+            result.status = 'ERROR';
+            result.error = this._message(ex5);
+        }
+
+        return result;
+    },
+
+    /*
+     * Comparability gate. Two fingerprints may only be compared when BOTH were
+     * CALCULATED and BOTH used the same algorithm version AND the same
+     * effective policy version. Never returns equal:true for a non-comparable
+     * pair -- that is the difference between "proven identical" and "looks the
+     * same", and IDG must never report the second as the first.
+     */
+    compareFingerprints: function (a, b) {
+        var output = { comparable: false, equal: false, reason: '' };
+
+        if (!a || !b) {
+            output.reason = 'Two fingerprint results are required.';
+            return output;
+        }
+
+        var aStatus = String(a.status || '');
+        var bStatus = String(b.status || '');
+
+        if (aStatus !== 'CALCULATED' || bStatus !== 'CALCULATED') {
+            output.reason = 'Not comparable: fingerprint statuses are ' + aStatus +
+                ' and ' + bStatus + '. Only CALCULATED fingerprints are comparable.';
+            return output;
+        }
+
+        var aAlg = String(a.algorithm_version || '');
+        var bAlg = String(b.algorithm_version || '');
+
+        if (aAlg && bAlg && aAlg !== bAlg) {
+            output.reason = 'Not comparable: algorithm version ' + aAlg + ' versus ' + bAlg + '.';
+            return output;
+        }
+
+        var aPol = String(a.policy_version || '');
+        var bPol = String(b.policy_version || '');
+
+        if (aPol && bPol && aPol !== bPol) {
+            output.reason = 'Not comparable: fingerprint policy version ' + aPol +
+                ' versus ' + bPol + '.';
+            return output;
+        }
+
+        output.comparable = true;
+        output.equal = String(a.fingerprint || '') === String(b.fingerprint || '') &&
+            String(a.fingerprint || '') !== '';
+        output.reason = output.equal ?
+            'Fingerprints are identical under algorithm ' + (aAlg || 'n/a') +
+                ' and policy ' + (aPol || 'n/a') + '.' :
+            'Fingerprints differ under the same algorithm and policy version.';
+
+        return output;
+    },
+
+    // ------------------------------------------------------------ normalisation
+
+    _normalise: function (raw, internalType) {
+        if (raw === null || raw === undefined) {
+            return this.EMPTY_TOKEN;
+        }
+
+        var value = String(raw);
+
+        if (value === '') {
+            return this.EMPTY_TOKEN;
+        }
+
+        if (internalType === 'boolean') {
+            return (value === '1' || value === 'true') ? '1' : '0';
+        }
+
+        if (this.NUMERIC_TYPES[internalType]) {
+            var num = Number(value);
+
+            if (!isNaN(num)) {
+                return String(num);
+            }
+        }
+
+        // CRLF / CR -> LF, then strip trailing whitespace per line and overall.
+        value = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        value = value.replace(/[ \t]+\n/g, '\n');
+        value = value.replace(/[\s]+$/, '');
+
+        return value === '' ? this.EMPTY_TOKEN : value;
+    },
+
+    _fieldNames: function (list) {
+        var names = [];
+
+        for (var i = 0; i < list.length; i++) {
+            names.push(list[i].element);
+        }
+
+        return names;
+    },
+
+    /*
+     * Backwards-compatible aliases for the pre-existing canonical result keys.
+     */
+    _withAliases: function (result) {
+        result.excluded = result.excluded_fields;
+        result.unverified = result.unverified_fields;
+
+        return result;
+    },
+
+    _message: function (ex) {
+        if (!ex) {
+            return 'Unknown error';
+        }
+
+        return String(ex.message || ex);
+    },
+
+    // =====================================================
+    // PURE JAVASCRIPT SHA-256 (no platform API)
+    // =====================================================
+
+    sha256: function (message) {
+        var K = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+        ];
+
+        var h0 = 0x6a09e667;
+        var h1 = 0xbb67ae85;
+        var h2 = 0x3c6ef372;
+        var h3 = 0xa54ff53a;
+        var h4 = 0x510e527f;
+        var h5 = 0x9b05688c;
+        var h6 = 0x1f83d9ab;
+        var h7 = 0x5be0cd19;
+
+        var bytes = this._utf8Bytes(String(message === null || message === undefined ? '' : message));
+        var bitLength = bytes.length * 8;
+
+        bytes.push(0x80);
+
+        while (bytes.length % 64 !== 56) {
+            bytes.push(0x00);
+        }
+
+        this._pushUint32(bytes, Math.floor(bitLength / 4294967296));
+        this._pushUint32(bytes, bitLength % 4294967296);
+
+        var w = new Array(64);
+
+        for (var offset = 0; offset < bytes.length; offset += 64) {
+            for (var i = 0; i < 16; i++) {
+                var p = offset + i * 4;
+
+                w[i] = ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
+            }
+
+            for (var t = 16; t < 64; t++) {
+                var x = w[t - 15];
+                var y = w[t - 2];
+
+                var s0 = (this._rotr(x, 7) ^ this._rotr(x, 18) ^ (x >>> 3)) >>> 0;
+                var s1 = (this._rotr(y, 17) ^ this._rotr(y, 19) ^ (y >>> 10)) >>> 0;
+
+                w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0;
+            }
+
+            var a = h0;
+            var b = h1;
+            var c = h2;
+            var d = h3;
+            var e = h4;
+            var f = h5;
+            var g = h6;
+            var h = h7;
+
+            for (var j = 0; j < 64; j++) {
+                var S1 = (this._rotr(e, 6) ^ this._rotr(e, 11) ^ this._rotr(e, 25)) >>> 0;
+                var ch = ((e & f) ^ ((~e) & g)) >>> 0;
+                var temp1 = (h + S1 + ch + K[j] + w[j]) >>> 0;
+                var S0 = (this._rotr(a, 2) ^ this._rotr(a, 13) ^ this._rotr(a, 22)) >>> 0;
+                var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+                var temp2 = (S0 + maj) >>> 0;
+
+                h = g;
+                g = f;
+                f = e;
+                e = (d + temp1) >>> 0;
+                d = c;
+                c = b;
+                b = a;
+                a = (temp1 + temp2) >>> 0;
+            }
+
+            h0 = (h0 + a) >>> 0;
+            h1 = (h1 + b) >>> 0;
+            h2 = (h2 + c) >>> 0;
+            h3 = (h3 + d) >>> 0;
+            h4 = (h4 + e) >>> 0;
+            h5 = (h5 + f) >>> 0;
+            h6 = (h6 + g) >>> 0;
+            h7 = (h7 + h) >>> 0;
+        }
+
+        return this._hex(h0) + this._hex(h1) + this._hex(h2) + this._hex(h3) +
+            this._hex(h4) + this._hex(h5) + this._hex(h6) + this._hex(h7);
+    },
+
+    _rotr: function (value, bits) {
+        return ((value >>> bits) | (value << (32 - bits))) >>> 0;
+    },
+
+    _hex: function (value) {
+        var out = '';
+        var digits = '0123456789abcdef';
+
+        for (var i = 7; i >= 0; i--) {
+            out += digits.charAt((value >>> (i * 4)) & 0x0f);
+        }
+
+        return out;
+    },
+
+    _pushUint32: function (bytes, value) {
+        bytes.push(Math.floor(value / 16777216) & 0xff);
+        bytes.push(Math.floor(value / 65536) & 0xff);
+        bytes.push(Math.floor(value / 256) & 0xff);
+        bytes.push(value & 0xff);
+    },
+
+    _utf8Bytes: function (text) {
+        var bytes = [];
+
+        for (var i = 0; i < text.length; i++) {
+            var code = text.charCodeAt(i);
+
+            if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+                var low = text.charCodeAt(i + 1);
+
+                if (low >= 0xdc00 && low <= 0xdfff) {
+                    code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                    i++;
+                }
+            }
+
+            if (code < 0x80) {
+                bytes.push(code);
+            } else if (code < 0x800) {
+                bytes.push(0xc0 | (code >> 6));
+                bytes.push(0x80 | (code & 0x3f));
+            } else if (code < 0x10000) {
+                bytes.push(0xe0 | (code >> 12));
+                bytes.push(0x80 | ((code >> 6) & 0x3f));
+                bytes.push(0x80 | (code & 0x3f));
+            } else {
+                bytes.push(0xf0 | (code >> 18));
+                bytes.push(0x80 | ((code >> 12) & 0x3f));
+                bytes.push(0x80 | ((code >> 6) & 0x3f));
+                bytes.push(0x80 | (code & 0x3f));
+            }
+        }
+
+        return bytes;
+    },
+
+    type: 'IDGFingerprintService'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-30 14:47:13</sys_created_on>
+        <sys_id>37f202fa83f817100b951896feaad389</sys_id>
+        <sys_mod_count>1</sys_mod_count>
+        <sys_name>IDGFingerprintService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_37f202fa83f817100b951896feaad389</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-01 08:23:16</sys_updated_on>
+    </sys_script_include>
+</record_update>

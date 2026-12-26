@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.ParentCallerHelper</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>ParentCallerHelper</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var ParentCallerHelper = Class.create();
+ParentCallerHelper.prototype = {
+    initialize: function() {
+    },
+
+    executeTest: function(sampleMessage) {
+        gs.info("ParentCallerHelper: Starting execution...");
+        
+        // Instantiate the child Script Include
+        var child = new ChildWorkerHelper();
+        var resultFromChild = child.processData(sampleMessage);
+        
+        gs.info("ParentCallerHelper: Received response from child.");
+        return "Parent Final Output -> [" + resultFromChild + "]";
+    },
+
+    type: 'ParentCallerHelper'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-25 15:38:08</sys_created_on>
+        <sys_id>f67eb2fec3915b50aa38f73ed40131b2</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>ParentCallerHelper</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_f67eb2fec3915b50aa38f73ed40131b2</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-25 15:38:08</sys_updated_on>
+    </sys_script_include>
+</record_update>

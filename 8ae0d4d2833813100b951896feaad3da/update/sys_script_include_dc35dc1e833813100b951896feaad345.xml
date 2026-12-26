@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGUpdateSetService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGUpdateSetService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGUpdateSetService = Class.create();
+
+/*
+ * IDGUpdateSetService
+ *
+ * CONTRACT
+ *   getPackageUpdates(members) -> {
+ *     success,        // false on any error OR truncated === true
+ *     updates[],      // {sys_id, update_set, update_set_name, name, type,
+ *                     //  target_name, created}   <- keys unchanged
+ *     errors[],
+ *     truncated,      // ALWAYS present
+ *     duplicates[],   // {name, type, target_name, update_sets:[names], count}
+ *     skipped[]       // {sys_id, name, reason} members that were not read
+ *   }
+ *
+ * B11 It used to return a BARE ARRAY: unbounded, unable to report an
+ *     incomplete collection, and unable to report ineligible members. Now:
+ *       - the argument is validated (array, non-empty) and failures are loud;
+ *       - every per-update-set query is bounded (MAX_UPDATES_PER_SET) and the
+ *         total is capped (MAX_UPDATES), both setting truncated + an error;
+ *       - ignored / ineligible / malformed members land in skipped[] with a
+ *         reason instead of being dropped;
+ *       - DUPLICATE LOGICAL RECORDS -- the same sys_update_xml `name` captured
+ *         in more than one update set -- are collected in duplicates[] with the
+ *         competing update set names. That is a genuine deployment hazard: the
+ *         last update set committed wins and can silently revert the other.
+ *
+ * SCOPE SAFETY: plain GlideRecord only, every query bounded.
+ */
+IDGUpdateSetService.prototype = {
+
+    initialize: function () {
+        this.MAX_UPDATES = 5000;
+        this.MAX_UPDATES_PER_SET = 2000;
+        this.MAX_REPORTS = 200;
+    },
+
+    getPackageUpdates: function (members) {
+        var output = {
+            success: false,
+            updates: [],
+            errors: [],
+            truncated: false,
+            duplicates: [],
+            skipped: []
+        };
+
+        // Fail loudly on a bad argument -- never pretend the package is empty.
+        if (!members || typeof members !== "object" ||
+            typeof members.length !== "number") {
+
+            output.errors.push(
+                "getPackageUpdates(members) requires an array of package members."
+            );
+            return output;
+        }
+
+        if (members.length === 0) {
+            output.errors.push(
+                "getPackageUpdates(members) was called with an empty member list."
+            );
+            return output;
+        }
+
+        var seen = {};
+        var logical = {};
+
+        try {
+            for (var i = 0; i < members.length; i++) {
+                var member = members[i];
+
+                if (!member || !member.sys_id) {
+                    this._skip(output, "", "",
+                        "Member at index " + i + " has no sys_id.");
+                    continue;
+                }
+
+                if (member.eligible === false) {
+                    this._skip(output, String(member.sys_id), String(member.name || ""),
+                        member.exclusion_reason ||
+                        "Member is marked ineligible by IDGPackageService.");
+                    continue;
+                }
+
+                if (output.updates.length >= this.MAX_UPDATES) {
+                    output.truncated = true;
+                    output.errors.push("Maximum update count (" + this.MAX_UPDATES +
+                        ") reached; the package was not fully read.");
+                    this._skip(output, String(member.sys_id), String(member.name || ""),
+                        "MAX_UPDATES reached before this Update Set was read.");
+                    continue;
+                }
+
+                var update = new GlideRecord("sys_update_xml");
+
+                if (!update.isValid()) {
+                    output.errors.push("sys_update_xml is not readable in this scope.");
+                    return output;
+                }
+
+                update.addQuery("update_set", String(member.sys_id));
+                update.orderBy("name");
+                update.setLimit(this.MAX_UPDATES_PER_SET + 1);
+                update.query();
+
+                var count = 0;
+
+                while (update.next()) {
+                    count++;
+
+                    if (count > this.MAX_UPDATES_PER_SET) {
+                        output.truncated = true;
+                        output.errors.push("Update limit (" + this.MAX_UPDATES_PER_SET +
+                            ") reached for Update Set " + (member.name || member.sys_id) + ".");
+                        this._skip(output, String(member.sys_id), String(member.name || ""),
+                            "More than " + this.MAX_UPDATES_PER_SET +
+                            " updates; the remainder was not read.");
+                        break;
+                    }
+
+                    if (output.updates.length >= this.MAX_UPDATES) {
+                        output.truncated = true;
+                        output.errors.push("Maximum update count (" + this.MAX_UPDATES +
+                            ") reached; the package was not fully read.");
+                        break;
+                    }
+
+                    var updateId = String(update.getUniqueValue());
+
+                    if (seen[updateId]) {
+                        continue;
+                    }
+
+                    seen[updateId] = true;
+
+                    var name = String(update.getValue("name") || "");
+
+                    var item = {
+                        sys_id: updateId,
+                        update_set: String(member.sys_id),
+                        update_set_name: member.name,
+                        name: name,
+                        type: update.getValue("type"),
+                        target_name: update.getValue("target_name"),
+                        created: update.getValue("sys_created_on")
+                    };
+
+                    output.updates.push(item);
+
+                    this._trackLogical(logical, item);
+                }
+            }
+
+            this._collectDuplicates(output, logical);
+        } catch (ex) {
+            // Security exceptions are surfaced, never swallowed.
+            output.errors.push("Update collection exception: " + String(ex.message || ex));
+        }
+
+        output.success = output.errors.length === 0 && output.truncated === false;
+        return output;
+    },
+
+    /*
+     * One logical record (sys_update_xml.name) may legitimately appear several
+     * times INSIDE one update set (re-saved); that is not a hazard. The hazard
+     * is the same logical record living in MORE THAN ONE update set.
+     */
+    _trackLogical: function (logical, item) {
+        if (!item.name) {
+            return;
+        }
+
+        if (!logical[item.name]) {
+            logical[item.name] = {
+                name: item.name,
+                type: item.type,
+                target_name: item.target_name,
+                update_sets: [],
+                update_set_ids: {},
+                count: 0
+            };
+        }
+
+        var entry = logical[item.name];
+        entry.count++;
+
+        if (!entry.update_set_ids[item.update_set]) {
+            entry.update_set_ids[item.update_set] = true;
+            entry.update_sets.push(item.update_set_name || item.update_set);
+        }
+    },
+
+    _collectDuplicates: function (output, logical) {
+        for (var name in logical) {
+            if (!logical.hasOwnProperty(name)) {
+                continue;
+            }
+
+            var entry = logical[name];
+
+            if (entry.update_sets.length < 2) {
+                continue;
+            }
+
+            if (output.duplicates.length >= this.MAX_REPORTS) {
+                output.errors.push("Duplicate report limit reached; more duplicates exist.");
+                return;
+            }
+
+            output.duplicates.push({
+                name: entry.name,
+                type: entry.type,
+                target_name: entry.target_name,
+                update_sets: entry.update_sets,
+                count: entry.count,
+                reason: "The same logical record is captured in " +
+                    entry.update_sets.length + " update sets (" +
+                    entry.update_sets.join(", ") +
+                    "); the last one committed on the target wins."
+            });
+        }
+    },
+
+    _skip: function (output, sysId, name, reason) {
+        if (output.skipped.length >= this.MAX_REPORTS) {
+            return;
+        }
+
+        output.skipped.push({
+            sys_id: sysId,
+            name: name,
+            reason: reason
+        });
+    },
+
+    type: "IDGUpdateSetService"
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:29:51</sys_created_on>
+        <sys_id>dc35dc1e833813100b951896feaad345</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>IDGUpdateSetService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_dc35dc1e833813100b951896feaad345</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-11-28 17:29:51</sys_updated_on>
+    </sys_script_include>
+</record_update>

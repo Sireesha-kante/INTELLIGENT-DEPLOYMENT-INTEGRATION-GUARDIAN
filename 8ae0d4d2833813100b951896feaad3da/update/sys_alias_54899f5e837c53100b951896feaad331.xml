@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_alias">
+    <sys_alias action="INSERT_OR_UPDATE">
+        <configuration_template/>
+        <connection_type>http_connection</connection_type>
+        <description/>
+        <id>x_2331182_intell_0.IDG_Test_Credentials</id>
+        <is_internal>false</is_internal>
+        <multiple_connections>false</multiple_connections>
+        <name>IDG_Test_Credentials</name>
+        <parent/>
+        <retry_policy display_value="Default HTTP Retry Policy">ef751ff07301330025d71afe2ff6a7f9</retry_policy>
+        <sys_class_name>sys_alias</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-29 07:47:31</sys_created_on>
+        <sys_id>54899f5e837c53100b951896feaad331</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>x_2331182_intell_0.IDG_Test_Credentials</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_alias_54899f5e837c53100b951896feaad331</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-11-29 07:47:31</sys_updated_on>
+        <type>credential</type>
+    </sys_alias>
+</record_update>

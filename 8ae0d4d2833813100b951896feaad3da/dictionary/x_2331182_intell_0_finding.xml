@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?><database>
+    <element attributes="enforce_dot_walk_cross_scope_access=true" audit="true" db_object_id="da054029394b4adc830cb2c0501500d4" extends="task" label="IDG Dependency Finding" name="x_2331182_intell_0_finding" type="collection">
+        <element label="Decision Reason" max_length="1000" name="decision_reason" type="string"/>
+        <element hint="sys_id of the dependency on the source instance." label="Dependency Sys ID" max_length="32" name="dependency_sys_id" type="string"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" label="Discovery Method" max_length="40" name="discovery_method" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Special Handler" sequence="3" value="special_handler"/>
+                <element inactive_on_update="false" label="Script" sequence="0" value="script"/>
+                <element inactive_on_update="false" label="Related Config" sequence="2" value="related_config"/>
+                <element inactive_on_update="false" label="Reference" sequence="1" value="reference"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="unknown" label="Target Status" max_length="40" name="target_status" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Outdated" sequence="2" value="outdated"/>
+                <element inactive_on_update="false" label="Ambiguous" sequence="3" value="ambiguous"/>
+                <element inactive_on_update="false" label="Exists" sequence="0" value="exists"/>
+                <element inactive_on_update="false" label="Unknown" sequence="4" value="unknown"/>
+                <element inactive_on_update="false" label="Missing" sequence="1" value="missing"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true" choice="3" label="Confidence" max_length="40" name="confidence" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="High" sequence="0" value="high"/>
+                <element inactive_on_update="false" label="Medium" sequence="1" value="medium"/>
+                <element inactive_on_update="false" label="Low" sequence="2" value="low"/>
+            </choice>
+        </element>
+        <element label="Target Fingerprint" max_length="128" name="target_fingerprint" type="string"/>
+        <element label="Source Record Identity" max_length="255" name="source_record_identity" type="string"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="pending" label="Decision" max_length="40" name="decision" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Ignore" sequence="2" value="ignore"/>
+                <element inactive_on_update="false" label="Pending" sequence="0" value="pending"/>
+                <element inactive_on_update="false" label="Capture" sequence="1" value="capture"/>
+                <element inactive_on_update="false" label="Manual Remediation" sequence="3" value="manual_remediation"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Destination Update Set" max_length="32" name="destination_update_set" reference="sys_update_set" reference_cascade_rule="none" type="reference"/>
+        <element hint="Fingerprint of the record as captured in the update set payload, from IDGFingerprintService.getPackageFingerprint(). Distinct from source_fingerprint (the record on DEV right now) and target_fingerprint (the record on the target). A package fingerprint that differs from the source fingerprint means the captured payload is stale and must be re-captured." label="Package Fingerprint" max_length="128" name="package_fingerprint" type="string"/>
+        <element label="Source Fingerprint" max_length="128" name="source_fingerprint" type="string"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Source Update XML" max_length="32" name="source_update_xml" reference="sys_update_xml" reference_cascade_rule="none" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" label="Recommendation" max_length="40" name="recommendation" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Configuration Mismatch" sequence="8" value="configuration_mismatch"/>
+                <element inactive_on_update="false" label="Already Included" sequence="6" value="already_included"/>
+                <element inactive_on_update="false" label="Target Missing" sequence="7" value="target_missing"/>
+                <element inactive_on_update="false" label="Unknown" sequence="9" value="unknown"/>
+                <element inactive_on_update="false" label="Manual Review" sequence="4" value="manual_review"/>
+                <element inactive_on_update="false" label="Excluded" sequence="10" value="excluded"/>
+                <element inactive_on_update="false" label="Capture Required" sequence="3" value="capture_required"/>
+                <element inactive_on_update="false" label="Blocked" sequence="5" value="blocked"/>
+                <element inactive_on_update="false" label="Included" sequence="1" value="included"/>
+                <element inactive_on_update="false" label="Satisfied" sequence="2" value="satisfied"/>
+                <element inactive_on_update="false" label="Not Required" sequence="0" value="not_required"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true" label="Capture Allowed" max_length="30" name="capture_allowed" type="boolean"/>
+        <element label="Source Record Table" max_length="80" name="source_record_table" type="string"/>
+        <element display="true" label="Dependency Name" max_length="255" name="dependency_name" type="string"/>
+        <element label="Dependency Table" max_length="80" name="dependency_table" type="string"/>
+        <element hint="Stable cross-instance identity, independent of sys_id." label="Dependency Identity" max_length="255" name="dependency_identity" type="string"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Scan" max_length="32" name="scan" reference="x_2331182_intell_0_scan" reference_cascade_rule="delete" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="not_included" label="Package Status" max_length="40" name="package_status" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Not Included" sequence="1" value="not_included"/>
+                <element inactive_on_update="false" label="Excluded" sequence="2" value="excluded"/>
+                <element inactive_on_update="false" label="Included" sequence="0" value="included"/>
+            </choice>
+        </element>
+    </element>
+</database>

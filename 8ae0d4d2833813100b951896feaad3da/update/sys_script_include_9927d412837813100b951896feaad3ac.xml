@@ -1,0 +1,1005 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGDependencyIdentity</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGDependencyIdentity</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGDependencyIdentity = Class.create();
+
+/*
+ * IDGDependencyIdentity
+ *
+ * Produces a STABLE, CROSS-INSTANCE LOGICAL IDENTITY for a configuration record.
+ * A sys_id is never an identity, and never part of one.
+ *
+ * PUBLIC CONTRACT (unchanged):
+ *   getIdentity(table, sysId)   -> { status, identity, descriptor, message }
+ *   getIdentityFromRecord(gr)   -> { status, identity, descriptor, message }
+ *   status: RESOLVED | AMBIGUOUS | UNVERIFIED | INVALID | MISSING | UNSUPPORTED
+ *
+ * LAYERED STRATEGY -- the first candidate that proves UNIQUE on the source wins:
+ *   L1  sys_update_name, when present and non-empty AND when it is a real
+ *       logical name. A sys_update_name of the form '<table>_<sys_id>' carries
+ *       no information beyond the sys_id, so it is rejected: it would not be
+ *       comparable across instances in any meaningful way and would smuggle a
+ *       sys_id into the identity.
+ *   L2  metadata-discovered natural key: unique + active sys_dictionary columns
+ *       across the whole hierarchy (never sys_id) + scope.
+ *   L3  display field + scope, then progressively more discriminators
+ *       (table_name columns, element/value scalars, parent references, order).
+ *       Every PARENT REFERENCE is resolved RECURSIVELY to the PARENT'S LOGICAL
+ *       IDENTITY -- never the raw parent sys_id. Each enlargement is re-verified,
+ *       so the smallest key that is unique on the source is the one returned.
+ *
+ * VERIFICATION: every candidate is validated with a bounded count query
+ * (setLimit(2)) on the source instance -- exactly 1 -> RESOLVED, >1 -> AMBIGUOUS,
+ * 0 -> keep trying.
+ *
+ * RECURSION SAFETY: depth cap (MAX_PARENT_DEPTH) plus a visited set keyed by
+ * table|sys_id. Hitting either returns UNVERIFIED with an explicit message.
+ *
+ * SCOPE: the scope STRING (e.g. 'global' or 'x_2331182_intell_0') is part of the
+ * key, never the sys_scope sys_id.
+ *
+ * STABILITY: key names are sorted before JSON.stringify, so the identity string
+ * is byte-identical for the same logical record on any instance.
+ *
+ * Scope safety: no GlideDBObjectManager, no GlideRecord.getFields(), no
+ * GlideTableHierarchy, no GlideDigest. All metadata comes from IDGTableMeta.
+ */
+IDGDependencyIdentity.prototype = {
+
+    initialize: function () {
+        this.MAX_KEY_FIELDS = 6;
+        this.MAX_PARENT_DEPTH = 3;
+        this.MAX_IDENTITY_RESOLVE_DEPTH = 4;
+
+        this.meta = new IDGTableMeta();
+
+        this._identityCache = {};
+    },
+
+    /*
+     * table + sys_id -> logical identity.
+     * depth / visited are internal recursion controls; callers pass neither.
+     */
+    getIdentity: function (table, sysId, depth, visited) {
+        var tableName = this._clean(table);
+        var id = this._clean(sysId);
+
+        if (!tableName || !id) {
+            return this._result('INVALID', null, 'Table and sys_id are required.');
+        }
+
+        var cacheKey = tableName + '|' + id;
+
+        if (this._identityCache.hasOwnProperty(cacheKey)) {
+            return this._identityCache[cacheKey];
+        }
+
+        if (!this.meta.tableExists(tableName)) {
+            return this._result(
+                'MISSING',
+                { table: tableName },
+                'Table does not exist on this instance: ' + tableName
+            );
+        }
+
+        var gr;
+
+        try {
+            gr = new GlideRecord(tableName);
+
+            if (!gr.isValid()) {
+                return this._result(
+                    'UNSUPPORTED',
+                    { table: tableName },
+                    'Table is not accessible in this scope: ' + tableName
+                );
+            }
+
+            if (!gr.get(id)) {
+                return this._result('MISSING', { table: tableName }, 'Source record not found.');
+            }
+        } catch (ex) {
+            // Never swallow a security exception -- surface it.
+            return this._result(
+                'UNSUPPORTED',
+                { table: tableName },
+                'Cannot read ' + tableName + ': ' + this._message(ex)
+            );
+        }
+
+        var result = this.getIdentityFromRecord(gr, depth, visited);
+
+        if (result.status === 'RESOLVED') {
+            this._identityCache[cacheKey] = result;
+        }
+
+        return result;
+    },
+
+    getIdentityFromRecord: function (gr, depth, visited) {
+        if (!gr) {
+            return this._result('INVALID', null, 'Invalid record.');
+        }
+
+        var level = depth || 0;
+        var seen = visited || {};
+
+        var table;
+        var sysId;
+
+        try {
+            if (!gr.isValidRecord()) {
+                return this._result('INVALID', null, 'Invalid record.');
+            }
+
+            table = String(gr.getTableName());
+            sysId = String(gr.getUniqueValue());
+        } catch (ex) {
+            return this._result('INVALID', null, 'Invalid record: ' + this._message(ex));
+        }
+
+        var guardKey = table + '|' + sysId;
+
+        if (seen[guardKey]) {
+            return this._result(
+                'UNVERIFIED',
+                { table: table },
+                'Cyclic parent reference while building identity for ' + guardKey + '.'
+            );
+        }
+
+        if (level > this.MAX_PARENT_DEPTH) {
+            return this._result(
+                'UNVERIFIED',
+                { table: table },
+                'Parent identity depth cap (' + this.MAX_PARENT_DEPTH + ') reached at ' + guardKey + '.'
+            );
+        }
+
+        seen[guardKey] = true;
+
+        try {
+            return this._buildIdentity(gr, table, sysId, level, seen);
+        } catch (ex) {
+            return this._result(
+                'UNVERIFIED',
+                { table: table },
+                'Identity resolution failed for ' + guardKey + ': ' + this._message(ex)
+            );
+        } finally {
+            delete seen[guardKey];
+        }
+    },
+
+    // ---------------------------------------------------------------- internals
+
+    _buildIdentity: function (gr, table, sysId, level, seen) {
+        var notes = [];
+        var ambiguous = false;
+        var i;
+
+        var ordered = [];
+
+        var updateNameCandidate = this._updateNameCandidate(gr, table, sysId, notes);
+
+        if (updateNameCandidate) {
+            ordered.push(updateNameCandidate);
+        }
+
+        var uniqueCandidate = this._uniqueCandidate(gr, table, level, seen, notes);
+
+        if (uniqueCandidate) {
+            ordered.push(uniqueCandidate);
+        }
+
+        for (i = 0; i < ordered.length; i++) {
+            var verdict = this._verify(table, ordered[i], sysId, notes);
+
+            if (verdict.status === 'RESOLVED') {
+                return verdict.result;
+            }
+
+            if (verdict.status === 'AMBIGUOUS') {
+                ambiguous = true;
+            }
+        }
+
+        // L3 grows the key until it is unique; it checks as it goes.
+        var displayVerdict = this._resolveDisplayCandidate(gr, table, sysId, level, seen, notes);
+
+        if (displayVerdict.status === 'RESOLVED') {
+            return displayVerdict.result;
+        }
+
+        if (displayVerdict.status === 'AMBIGUOUS') {
+            ambiguous = true;
+        }
+
+        if (this.meta.errors.length) {
+            notes.push('Metadata warnings: ' + this.meta.errors.join('; '));
+        }
+
+        if (ambiguous) {
+            return this._result(
+                'AMBIGUOUS',
+                { table: table },
+                'No unique natural key for ' + table + '. ' + notes.join(' ')
+            );
+        }
+
+        return this._result(
+            'UNVERIFIED',
+            { table: table },
+            'No unique natural key could be resolved for table ' + table + '. ' + notes.join(' ')
+        );
+    },
+
+    /*
+     * L1 -- sys_update_name. Rejected when it is just '<table>_<sys_id>'.
+     */
+    _updateNameCandidate: function (gr, table, sysId, notes) {
+        if (!gr.isValidField('sys_update_name')) {
+            return null;
+        }
+
+        var updateName = this._clean(gr.getValue('sys_update_name'));
+
+        if (!updateName) {
+            return null;
+        }
+
+        if (updateName.indexOf(sysId) !== -1) {
+            notes.push(
+                'sys_update_name "' + updateName + '" embeds the record sys_id and carries no ' +
+                'logical information, so it was rejected as an identity.'
+            );
+
+            return null;
+        }
+
+        return {
+            type: 'SYS_UPDATE_NAME',
+            fields: [{
+                name: 'sys_update_name',
+                logical: updateName,
+                query: updateName
+            }]
+        };
+    },
+
+    /*
+     * L2 -- unique + active dictionary columns (metadata driven, never sys_id).
+     */
+    _uniqueCandidate: function (gr, table, level, seen, notes) {
+        var uniqueFields = this.meta.getUniqueFields(table);
+
+        if (!uniqueFields.length) {
+            return null;
+        }
+
+        var fields = [];
+
+        for (var i = 0; i < uniqueFields.length && fields.length < this.MAX_KEY_FIELDS; i++) {
+            var descriptor = uniqueFields[i];
+
+            if (!gr.isValidField(descriptor.element)) {
+                continue;
+            }
+
+            var raw = this._clean(gr.getValue(descriptor.element));
+
+            if (raw === '') {
+                notes.push('Unique column ' + descriptor.element + ' is empty.');
+                return null;
+            }
+
+            var field = this._keyField(descriptor, raw, level, seen, notes);
+
+            if (!field) {
+                return null;
+            }
+
+            fields.push(field);
+        }
+
+        if (!fields.length) {
+            return null;
+        }
+
+        this._attachScope(gr, fields);
+
+        return {
+            type: 'DICTIONARY_UNIQUE_KEY',
+            fields: fields
+        };
+    },
+
+    /*
+     * L3 -- display field + scope, enlarged one discriminator at a time until it
+     * is unique on the source. Parent references become the parent's identity.
+     */
+    _resolveDisplayCandidate: function (gr, table, sysId, level, seen, notes) {
+        var base = [];
+        var used = {};
+
+        var displayField = this.meta.getDisplayField(table);
+
+        if (displayField && displayField !== 'sys_id' && gr.isValidField(displayField)) {
+            var displayValue = this._clean(gr.getValue(displayField));
+
+            if (displayValue !== '') {
+                base.push({ name: displayField, logical: displayValue, query: displayValue });
+                used[displayField] = true;
+            } else {
+                notes.push('Display column ' + displayField + ' is empty.');
+            }
+        } else if (!displayField) {
+            notes.push('Table ' + table + ' has no display column.');
+        }
+
+        this._attachScope(gr, base);
+
+        var candidate = {
+            type: 'DISPLAY_AND_PARENT_KEY',
+            fields: base
+        };
+
+        var ambiguous = false;
+        var verdict;
+
+        /*
+         * Only verify once the key carries at least one non-scope field. When the
+         * display column is empty -- which is normal for sys_dictionary and
+         * sys_ui_policy_action -- the key is still grown from the discriminators
+         * below rather than abandoned here.
+         */
+        if (this._hasIdentifyingField(candidate.fields)) {
+            verdict = this._verify(table, candidate, sysId, notes);
+
+            if (verdict.status === 'RESOLVED') {
+                return verdict;
+            }
+
+            ambiguous = verdict.status === 'AMBIGUOUS';
+        }
+        var discriminators = this._discriminators(table, used);
+        var keyCount = base.length;
+
+        for (var i = 0; i < discriminators.length && keyCount < this.MAX_KEY_FIELDS; i++) {
+            var descriptor = discriminators[i];
+
+            if (!gr.isValidField(descriptor.element)) {
+                continue;
+            }
+
+            var raw = this._clean(gr.getValue(descriptor.element));
+
+            if (raw === '') {
+                continue;
+            }
+
+            var field = this._keyField(descriptor, raw, level, seen, notes);
+
+            if (!field) {
+                // A parent reference that cannot be resolved is skipped -- a raw
+                // parent sys_id must never enter the key.
+                continue;
+            }
+
+            candidate.fields.push(field);
+            keyCount++;
+
+            // A key of scope alone is not an identity -- keep growing.
+            if (!this._hasIdentifyingField(candidate.fields)) {
+                continue;
+            }
+
+            verdict = this._verify(table, candidate, sysId, notes);
+
+            if (verdict.status === 'RESOLVED') {
+                return verdict;
+            }
+
+            if (verdict.status === 'AMBIGUOUS') {
+                ambiguous = true;
+            }
+        }
+
+        return { status: ambiguous ? 'AMBIGUOUS' : 'UNVERIFIED' };
+    },
+
+    /*
+     * Deterministic discriminator order: table_name columns, well known scalar
+     * key columns, parent references, then order/sequence as a last resort.
+     */
+    _discriminators: function (table, used) {
+        var fields = this.meta.getFields(table);
+        var tableNames = [];
+        var scalars = [];
+        var references = [];
+        var ordering = [];
+        var scalarKeys = { element: true, value: true, short_description: true, api_name: true };
+
+        for (var i = 0; i < fields.length; i++) {
+            var descriptor = fields[i];
+            var element = descriptor.element;
+
+            if (used[element] || element === 'sys_id') {
+                continue;
+            }
+
+            // sys_* plumbing is instance local; sys_scope is handled separately.
+            if (element.indexOf('sys_') === 0) {
+                continue;
+            }
+
+            if (descriptor.internal_type === 'table_name') {
+                tableNames.push(descriptor);
+                continue;
+            }
+
+            if (scalarKeys[element]) {
+                scalars.push(descriptor);
+                continue;
+            }
+
+            if (descriptor.internal_type === 'reference' && descriptor.reference) {
+                references.push(descriptor);
+                continue;
+            }
+
+            if (element === 'order' || element === 'sequence') {
+                ordering.push(descriptor);
+            }
+        }
+
+        return tableNames.concat(scalars, references, ordering);
+    },
+
+    /*
+     * One key field. Reference values are replaced by the referenced record's
+     * logical identity; returns null when that cannot be resolved.
+     */
+    _keyField: function (descriptor, raw, level, seen, notes) {
+        if (descriptor.internal_type !== 'reference' || !descriptor.reference) {
+            return { name: descriptor.element, logical: raw, query: raw };
+        }
+
+        if (level + 1 > this.MAX_PARENT_DEPTH) {
+            notes.push(
+                'Parent identity depth cap reached before resolving ' + descriptor.element +
+                ' -> ' + descriptor.reference + '.'
+            );
+
+            return null;
+        }
+
+        var parent = this.getIdentity(descriptor.reference, raw, level + 1, seen);
+
+        if (!parent || parent.status !== 'RESOLVED') {
+            notes.push(
+                'Parent reference ' + descriptor.element + ' -> ' + descriptor.reference +
+                ' is ' + (parent ? parent.status : 'UNRESOLVED') + '.'
+            );
+
+            return null;
+        }
+
+        return {
+            name: descriptor.element,
+            logical: parent.identity,
+            query: raw
+        };
+    },
+
+    /*
+     * Scope is part of every natural key, as the scope STRING.
+     * Global records are recorded as 'global'.
+     */
+    _attachScope: function (gr, fields) {
+        if (!gr.isValidField('sys_scope')) {
+            return;
+        }
+
+        var raw = this._clean(gr.getValue('sys_scope'));
+        var logical = 'global';
+
+        if (raw !== '' && raw !== 'global') {
+            try {
+                var scope = new GlideRecord('sys_scope');
+
+                if (scope.get(raw)) {
+                    logical = this._clean(scope.getValue('scope')) || 'global';
+                }
+            } catch (ex) {
+                logical = 'global';
+            }
+        }
+
+        fields.push({
+            name: 'sys_scope',
+            logical: logical,
+            query: raw,
+            scope_only: true
+        });
+    },
+
+    /*
+     * A key made only of scope is not an identity.
+     */
+    _hasIdentifyingField: function (fields) {
+        for (var i = 0; i < fields.length; i++) {
+            if (!fields[i].scope_only) {
+                return true;
+            }
+        }
+
+        return false;
+    },
+
+    /*
+     * Bounded uniqueness check + the final sys_id safety guard.
+     */
+    _verify: function (table, candidate, sysId, notes) {
+        var check = this._checkUnique(table, candidate);
+
+        if (check.status !== 'RESOLVED') {
+            if (check.status === 'AMBIGUOUS') {
+                notes.push(candidate.type + ' matched more than one record on the source instance.');
+            } else if (check.message) {
+                notes.push(candidate.type + ': ' + check.message);
+            }
+
+            return { status: check.status };
+        }
+
+        var key = this._logicalKey(candidate);
+        var identity = table + '|' + JSON.stringify(key);
+
+        // Never return an identity that contains the record's own sys_id.
+        if (sysId && identity.indexOf(sysId) !== -1) {
+            notes.push(candidate.type + ' rejected: candidate key contained the record sys_id.');
+            return { status: 'UNVERIFIED' };
+        }
+
+        return {
+            status: 'RESOLVED',
+            result: {
+                status: 'RESOLVED',
+                identity: identity,
+                descriptor: {
+                    table: table,
+                    identity_type: candidate.type,
+                    key: key
+                },
+                message: ''
+            }
+        };
+    },
+
+    _checkUnique: function (table, candidate) {
+        try {
+            var gr = new GlideRecord(table);
+
+            if (!gr.isValid()) {
+                return { status: 'UNSUPPORTED', message: 'Table not accessible: ' + table };
+            }
+
+            for (var i = 0; i < candidate.fields.length; i++) {
+                var field = candidate.fields[i];
+
+                if (!gr.isValidField(field.name)) {
+                    return { status: 'INVALID', message: 'Field not on table: ' + field.name };
+                }
+
+                gr.addQuery(field.name, field.query);
+            }
+
+            gr.setLimit(2);
+            gr.query();
+
+            var count = 0;
+
+            while (gr.next()) {
+                count++;
+            }
+
+            if (count === 1) {
+                return { status: 'RESOLVED', message: '' };
+            }
+
+            if (count > 1) {
+                return { status: 'AMBIGUOUS', message: 'More than one record matches.' };
+            }
+
+            return { status: 'MISSING', message: 'No record matches the candidate key.' };
+        } catch (ex) {
+            // Surface, never swallow.
+            return { status: 'UNSUPPORTED', message: 'Verification failed: ' + this._message(ex) };
+        }
+    },
+
+    /*
+     * Deterministic JSON key ordering: names sorted before stringify.
+     */
+    _logicalKey: function (candidate) {
+        var names = [];
+        var byName = {};
+        var i;
+
+        for (i = 0; i < candidate.fields.length; i++) {
+            names.push(candidate.fields[i].name);
+            byName[candidate.fields[i].name] = candidate.fields[i].logical;
+        }
+
+        names.sort();
+
+        var key = {};
+
+        for (i = 0; i < names.length; i++) {
+            key[names[i]] = byName[names[i]];
+        }
+
+        return key;
+    },
+
+    /*
+     * TARGET SIDE: resolve a logical identity back to a local record.
+     * Read-only. Nested parent identities are resolved recursively.
+     * -> { status: EXISTS|MISSING|AMBIGUOUS|INVALID|UNSUPPORTED, table, sys_id, message }
+     */
+    resolveIdentity: function (identity, depth) {
+        var level = depth || 0;
+
+        if (level > this.MAX_IDENTITY_RESOLVE_DEPTH) {
+            return this._resolveResult('INVALID', '', '', 'Identity nesting too deep.');
+        }
+
+        if (!identity || typeof identity !== 'string') {
+            return this._resolveResult('INVALID', '', '', 'Identity is required.');
+        }
+
+        var split = identity.indexOf('|');
+
+        if (split <= 0) {
+            return this._resolveResult('INVALID', '', '', 'Malformed identity.');
+        }
+
+        var table = identity.substring(0, split);
+        var json = identity.substring(split + 1);
+        var key;
+
+        try {
+            key = JSON.parse(json);
+        } catch (parseError) {
+            return this._resolveResult('INVALID', table, '', 'Identity key is not valid JSON.');
+        }
+
+        if (!key || typeof key !== 'object') {
+            return this._resolveResult('INVALID', table, '', 'Identity key is not an object.');
+        }
+
+        var gr;
+
+        try {
+            gr = new GlideRecord(table);
+
+            if (!gr.isValid()) {
+                return this._resolveResult('UNSUPPORTED', table, '', 'Table does not exist on this instance.');
+            }
+        } catch (ex) {
+            return this._resolveResult('UNSUPPORTED', table, '', 'Cannot read table: ' + this._message(ex));
+        }
+
+        var fieldCount = 0;
+
+        for (var field in key) {
+            if (!key.hasOwnProperty(field)) {
+                continue;
+            }
+
+            var value = key[field];
+            value = (value === null || value === undefined) ? '' : String(value);
+            fieldCount++;
+
+            if (field === 'sys_scope') {
+                if (value === 'global' || value === '') {
+                    gr.addQuery('sys_scope', 'global');
+                    continue;
+                }
+
+                var scope = new GlideRecord('sys_scope');
+                scope.addQuery('scope', value);
+                scope.setLimit(2);
+                scope.query();
+
+                if (!scope.next()) {
+                    return this._resolveResult('MISSING', table, '', 'Scope not present on this instance: ' + value);
+                }
+
+                gr.addQuery('sys_scope', scope.getUniqueValue());
+                continue;
+            }
+
+            if (!gr.isValidField(field)) {
+                return this._resolveResult('UNSUPPORTED', table, '', 'Field does not exist on this instance: ' + field);
+            }
+
+            if (this._isNestedIdentity(value)) {
+                var parent = this.resolveIdentity(value, level + 1);
+
+                if (parent.status !== 'EXISTS') {
+                    return this._resolveResult(
+                        parent.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'MISSING',
+                        table,
+                        '',
+                        'Parent reference ' + field + ' is ' + parent.status + ' on this instance.'
+                    );
+                }
+
+                gr.addQuery(field, parent.sys_id);
+                continue;
+            }
+
+            gr.addQuery(field, value);
+        }
+
+        if (fieldCount === 0) {
+            return this._resolveResult('INVALID', table, '', 'Identity key is empty.');
+        }
+
+        gr.setLimit(2);
+        gr.query();
+
+        var matches = [];
+
+        while (gr.next()) {
+            matches.push(String(gr.getUniqueValue()));
+        }
+
+        if (matches.length === 1) {
+            return this._resolveResult('EXISTS', table, matches[0], '');
+        }
+
+        if (matches.length > 1) {
+            return this._resolveResult('AMBIGUOUS', table, '', 'More than one record matches this identity.');
+        }
+
+        return this._resolveResult('MISSING', table, '', 'No record matches this identity.');
+    },
+
+    _isNestedIdentity: function (value) {
+        return typeof value === 'string' && /^[a-z0-9_]+\|\{/.test(value);
+    },
+
+    _resolveResult: function (status, table, sysId, message) {
+        return {
+            status: status,
+            table: table || '',
+            sys_id: sysId || '',
+            message: message || ''
+        };
+    },
+
+    _result: function (status, descriptor, message) {
+        return {
+            status: status,
+            identity: '',
+            descriptor: descriptor || null,
+            message: message || ''
+        };
+    },
+
+    _clean: function (value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        return String(value).trim();
+    },
+
+    _message: function (ex) {
+        if (!ex) {
+            return 'Unknown error';
+        }
+
+        return String(ex.message || ex);
+    },
+
+    /*
+     * ==================================================================
+     * OUTBOUND IDENTITY VALIDATION
+     * ==================================================================
+     *
+     * Validates an identity string that is ABOUT TO BE SENT to a target for
+     * verification. This does NOT introduce a second identity algorithm -- it
+     * only asserts that what getIdentity() produced is a well-formed canonical
+     * logical identity, so a malformed or sys_id-bearing value can never leave
+     * this instance.
+     *
+     * Required shape:  <table>|{"<natural key>":"<value>", ...}
+     *   e.g. sys_properties|{"name":"glide.ui.specify.dbname","sys_scope":"global"}
+     *
+     * Rules enforced:
+     *   - non-empty string
+     *   - a non-empty table prefix followed by '|'
+     *   - prefix equals the expected table when one is supplied
+     *   - the remainder parses as a JSON OBJECT with at least one key
+     *   - at least one key carries a logical value that is not a sys_id
+     *   - NO top-level value may be a bare 32-character sys_id
+     *   - a nested parent identity ("<table>|{...}") is valid and preserved
+     *
+     * -> { valid, reason, table, keys[], canonical }
+     */
+    validateIdentity: function (identity, expectedTable) {
+        var output = { valid: false, reason: '', table: '', keys: [], canonical: '' };
+
+        if (identity === null || identity === undefined) {
+            output.reason = 'Identity is null.';
+            return output;
+        }
+
+        var text = String(identity);
+
+        if (!text) {
+            output.reason = 'Identity is empty.';
+            return output;
+        }
+
+        var cut = text.indexOf('|');
+
+        if (cut < 1) {
+            output.reason = 'Identity is not in the required "<table>|{json}" form; a bare ' +
+                'name or display value is not a logical identity.';
+            return output;
+        }
+
+        output.table = text.substring(0, cut);
+
+        if (!/^[a-z0-9_]+$/i.test(output.table)) {
+            output.reason = 'Identity table prefix "' + output.table + '" is not a table name.';
+            return output;
+        }
+
+        var wanted = this._clean(expectedTable);
+
+        if (wanted && output.table !== wanted) {
+            output.reason = 'Identity table prefix "' + output.table +
+                '" does not match the requested table "' + wanted + '".';
+            return output;
+        }
+
+        var parsed;
+
+        try {
+            parsed = JSON.parse(text.substring(cut + 1));
+        } catch (ex) {
+            output.reason = 'Identity key is not valid JSON.';
+            return output;
+        }
+
+        if (!parsed || typeof parsed !== 'object' || parsed instanceof Array) {
+            output.reason = 'Identity key is not a JSON object.';
+            return output;
+        }
+
+        var key;
+        var logical = 0;
+
+        for (key in parsed) {
+            if (!Object.prototype.hasOwnProperty.call(parsed, key)) {
+                continue;
+            }
+
+            output.keys.push(key);
+
+            var value = parsed[key];
+            var asText = (value === null || value === undefined) ? '' : String(value);
+
+            // A raw sys_id must never be used as cross-instance identity.
+            if (/^[0-9a-f]{32}$/i.test(asText)) {
+                output.reason = 'Identity key "' + key + '" carries a raw sys_id, which is not ' +
+                    'stable across instances.';
+                return output;
+            }
+
+            // sys_scope alone does not identify a record.
+            if (key !== 'sys_scope' && asText !== '') {
+                logical++;
+            }
+        }
+
+        if (!output.keys.length) {
+            output.reason = 'Identity key object is empty.';
+            return output;
+        }
+
+        if (logical === 0) {
+            output.reason = 'Identity carries no logical natural-key value beyond scope.';
+            return output;
+        }
+
+        output.canonical = this.canonicaliseIdentity(text);
+        output.valid = true;
+
+        return output;
+    },
+
+    /*
+     * Re-serialise an identity with deterministically ordered keys.
+     *
+     * DIAGNOSTIC USE ONLY. Comparison of a returned identity against the
+     * requested identity stays strictly byte-equal; this exists so a mismatch
+     * can be classified as "same logical identity, different serialisation"
+     * versus "genuinely different record", which is the difference between a
+     * contract bug and a real discrepancy.
+     */
+    canonicaliseIdentity: function (identity) {
+        try {
+            var text = String(identity || '');
+            var cut = text.indexOf('|');
+
+            if (cut < 1) {
+                return '';
+            }
+
+            var table = text.substring(0, cut);
+            var parsed = JSON.parse(text.substring(cut + 1));
+
+            if (!parsed || typeof parsed !== 'object' || parsed instanceof Array) {
+                return '';
+            }
+
+            var names = [];
+            var key;
+
+            for (key in parsed) {
+                if (Object.prototype.hasOwnProperty.call(parsed, key)) {
+                    names.push(key);
+                }
+            }
+
+            names.sort();
+
+            var ordered = {};
+
+            for (var i = 0; i < names.length; i++) {
+                var value = parsed[names[i]];
+                var asText = (value === null || value === undefined) ? '' : String(value);
+
+                // Nested parent identity -> canonicalise recursively.
+                ordered[names[i]] = (asText.indexOf('|') > 0 && asText.indexOf('{') > 0) ?
+                    (this.canonicaliseIdentity(asText) || asText) : value;
+            }
+
+            return table + '|' + JSON.stringify(ordered);
+        } catch (ex) {
+            return '';
+        }
+    },
+
+    type: 'IDGDependencyIdentity'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:38:32</sys_created_on>
+        <sys_id>9927d412837813100b951896feaad3ac</sys_id>
+        <sys_mod_count>4</sys_mod_count>
+        <sys_name>IDGDependencyIdentity</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_9927d412837813100b951896feaad3ac</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-01 08:40:50</sys_updated_on>
+    </sys_script_include>
+</record_update>

@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGPackageService</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGPackageService</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGPackageService = Class.create();
+
+/*
+ * IDGPackageService
+ *
+ * CONTRACT
+ *   collect(rootUpdateSetId) -> {
+ *     success,      // false on any error OR truncated === true
+ *     root,         // sys_id passed in
+ *     members[],    // {sys_id, name, state, state_label, application, parent,
+ *                   //  depth, is_root, eligible, exclusion_reason, relation}
+ *                   //  relation: 'root' | 'ancestor' | 'descendant'
+ *                   //  depth: distance from the root (always >= 0; the
+ *                   //  direction is carried by `relation`)
+ *     errors[],     // includes surfaced security exceptions
+ *     truncated,    // ALWAYS present -- true when the walk was cut short
+ *     omitted[]     // {sys_id, name, relation, reason} -- what was NOT collected
+ *   }
+ *
+ * B10 The previous implementation only walked CHILDREN (addQuery('parent', ...)),
+ *     so a child update set handed to the scanner silently lost its parents and
+ *     siblings-of-parents. It now walks:
+ *       root -> ANCESTORS (follow `parent` upward) -> DESCENDANTS (BFS down)
+ *     with a visited set (cycle safe), MAX_DEPTH and MAX_MEMBERS. Every depth
+ *     or limit cut is reported in errors[] AND named in omitted[]; it is never
+ *     silently skipped, and truncated=true can never report success=true.
+ *
+ * SCOPE SAFETY: plain GlideRecord only, every query bounded. No
+ * GlideDBObjectManager / getFields() / GlideTableHierarchy.
+ */
+IDGPackageService.prototype = {
+
+    initialize: function () {
+        this.MAX_MEMBERS = 200;
+        this.MAX_DEPTH = 15;
+        this.MAX_CHILDREN_PER_SET = 200;
+        this.MAX_OMITTED = 100;
+    },
+
+    /* Resolve a selected parent OR child to the top-level package root.
+     * Cycles, broken parent references and excessive nesting fail closed.
+     */
+    resolveRoot: function (selectedUpdateSetId) {
+        var selectedId = String(selectedUpdateSetId || '');
+        var result = { success: false, selected: selectedId, root: '', name: '', errors: [] };
+        if (!/^[0-9a-f]{32}$/i.test(selectedId)) {
+            result.errors.push('A valid selected Update Set sys_id is required.');
+            return result;
+        }
+        var cursorId = selectedId;
+        var visited = {};
+        var current = null;
+        for (var depth = 0; depth < 50; depth++) {
+            if (visited[cursorId]) {
+                result.errors.push('A cycle was detected in the Update Set parent hierarchy.');
+                return result;
+            }
+            visited[cursorId] = true;
+            current = new GlideRecord('sys_update_set');
+            if (!current.get(cursorId)) {
+                result.errors.push('Update Set or parent was not found: ' + cursorId);
+                return result;
+            }
+            var parentId = String(current.getValue('parent') || '');
+            if (!parentId) {
+                result.success = true;
+                result.root = String(current.getUniqueValue());
+                result.name = String(current.getValue('name') || '');
+                return result;
+            }
+            cursorId = parentId;
+        }
+        result.errors.push('Update Set parent hierarchy exceeds the supported depth of 50.');
+        return result;
+    },
+
+    collect: function (rootUpdateSetId) {
+        var selectedId = String(rootUpdateSetId || '');
+        var result = {
+            success: false,
+            root: selectedId,
+            selected_root: selectedId,
+            members: [],
+            errors: [],
+            truncated: false,
+            omitted: []
+        };
+
+        var resolution = this.resolveRoot(selectedId);
+        if (!resolution.success) {
+            result.errors = result.errors.concat(resolution.errors || ['Could not resolve package root.']);
+            return result;
+        }
+        rootUpdateSetId = resolution.root;
+        result.root = rootUpdateSetId;
+
+        var root = new GlideRecord("sys_update_set");
+
+        if (!root.isValid()) {
+            result.errors.push("sys_update_set is not readable in this scope.");
+            return result;
+        }
+
+        if (!root.get(String(rootUpdateSetId))) {
+            result.errors.push("Update Set not found.");
+            return result;
+        }
+
+        if (!root.isValidField("parent")) {
+            result.errors.push(
+                "The parent field is not available on sys_update_set."
+            );
+            return result;
+        }
+
+        var visited = {};
+
+        try {
+            // 1. Root.
+            var rootMember = this._addMember(result, visited, root, 0, "root");
+
+            // 2. Ancestors -- follow `parent` upward from the root.
+            if (rootMember) {
+                this._collectAncestors(result, visited, root);
+            }
+
+            // 3. Descendants -- breadth first from the root downward.
+            this._collectDescendants(result, visited, String(root.getUniqueValue()));
+        } catch (ex) {
+            // Security exceptions are surfaced, never swallowed.
+            result.errors.push("Package collection exception: " + String(ex.message || ex));
+        }
+
+        result.success = result.errors.length === 0 && result.truncated === false;
+        return result;
+    },
+
+    // -----------------------------------------------------------------
+    // Ancestors: root.parent, parent.parent, ... (cycle safe)
+    // -----------------------------------------------------------------
+    _collectAncestors: function (result, visited, root) {
+        var parentId = String(root.getValue("parent") || "");
+        var depth = 1;
+
+        while (parentId) {
+            if (depth > this.MAX_DEPTH) {
+                result.truncated = true;
+                result.errors.push("Maximum ancestor depth exceeded.");
+                this._omit(result, parentId, "", "ancestor",
+                    "Ancestor chain deeper than MAX_DEPTH (" + this.MAX_DEPTH +
+                    "); remaining ancestors were not collected.");
+                return;
+            }
+
+            if (visited[parentId]) {
+                // Cycle in the parent chain -- report, do not loop.
+                this._omit(result, parentId, "", "ancestor",
+                    "Already collected (cycle or shared ancestor in the parent chain).");
+                return;
+            }
+
+            var ancestor = new GlideRecord("sys_update_set");
+
+            if (!ancestor.get(parentId)) {
+                result.errors.push("Unable to load parent Update Set: " + parentId);
+                this._omit(result, parentId, "", "ancestor",
+                    "Parent Update Set could not be loaded.");
+                return;
+            }
+
+            var member = this._addMember(result, visited, ancestor, depth, "ancestor");
+
+            if (!member) {
+                // MAX_MEMBERS reached; already reported by _addMember.
+                return;
+            }
+
+            parentId = String(ancestor.getValue("parent") || "");
+            depth++;
+        }
+    },
+
+    // -----------------------------------------------------------------
+    // Descendants: BFS over the `parent` field (cycle safe)
+    // -----------------------------------------------------------------
+    _collectDescendants: function (result, visited, rootId) {
+        var queue = [{ sys_id: rootId, depth: 0 }];
+
+        while (queue.length > 0) {
+            var item = queue.shift();
+
+            if (item.depth >= this.MAX_DEPTH) {
+                result.truncated = true;
+                result.errors.push("Maximum package depth exceeded.");
+                this._omit(result, item.sys_id, "", "descendant",
+                    "Children below depth " + this.MAX_DEPTH + " were not collected.");
+                continue;
+            }
+
+            var children = new GlideRecord("sys_update_set");
+            children.addQuery("parent", item.sys_id);
+            children.orderBy("name");
+            children.setLimit(this.MAX_CHILDREN_PER_SET + 1);
+            children.query();
+
+            var count = 0;
+
+            while (children.next()) {
+                count++;
+
+                if (count > this.MAX_CHILDREN_PER_SET) {
+                    result.truncated = true;
+                    result.errors.push("Maximum child Update Set count reached for " +
+                        item.sys_id + ".");
+                    this._omit(result, item.sys_id, "", "descendant",
+                        "More than " + this.MAX_CHILDREN_PER_SET +
+                        " child Update Sets; the remainder was not collected.");
+                    break;
+                }
+
+                var childId = String(children.getUniqueValue());
+
+                if (visited[childId]) {
+                    this._omit(result, childId, String(children.getValue("name") || ""),
+                        "descendant",
+                        "Already collected (cycle or diamond in the parent hierarchy).");
+                    continue;
+                }
+
+                var member = this._addMember(result, visited, children, item.depth + 1,
+                    "descendant");
+
+                if (!member) {
+                    // MAX_MEMBERS reached; already reported by _addMember.
+                    return;
+                }
+
+                // Do not walk INTO an ignored Update Set, but say so.
+                if (!member.eligible) {
+                    this._omit(result, childId, member.name, "descendant",
+                        "Children not collected because the Update Set is " +
+                        member.exclusion_reason + ".");
+                    continue;
+                }
+
+                queue.push({ sys_id: childId, depth: item.depth + 1 });
+            }
+        }
+    },
+
+    _addMember: function (result, visited, updateSet, depth, relation) {
+        var sysId = String(updateSet.getUniqueValue());
+
+        if (visited[sysId]) {
+            return null;
+        }
+
+        if (result.members.length >= this.MAX_MEMBERS) {
+            result.truncated = true;
+            result.errors.push("Maximum package member count exceeded.");
+            this._omit(result, sysId, String(updateSet.getValue("name") || ""), relation,
+                "MAX_MEMBERS (" + this.MAX_MEMBERS + ") reached before this Update Set.");
+            return null;
+        }
+
+        visited[sysId] = true;
+
+        var stateLabel = updateSet.getDisplayValue("state") || "";
+        var stateValue = updateSet.getValue("state") || "";
+
+        var ignored =
+            String(stateLabel).toLowerCase() === "ignore" ||
+            String(stateValue).toLowerCase() === "ignore";
+
+        var member = {
+            sys_id: sysId,
+            name: updateSet.getValue("name"),
+            state: stateValue,
+            state_label: stateLabel,
+            application: updateSet.getValue("application"),
+            parent: updateSet.getValue("parent"),
+            depth: depth,
+            is_root: depth === 0 && relation === "root",
+            eligible: !ignored,
+            exclusion_reason: ignored ? "Update Set state is Ignore" : "",
+            relation: relation
+        };
+
+        result.members.push(member);
+
+        return member;
+    },
+
+    _omit: function (result, sysId, name, relation, reason) {
+        if (result.omitted.length >= this.MAX_OMITTED) {
+            return;
+        }
+
+        result.omitted.push({
+            sys_id: sysId,
+            name: name || "",
+            relation: relation,
+            reason: reason
+        });
+    },
+
+    type: "IDGPackageService"
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-28 17:26:32</sys_created_on>
+        <sys_id>4154d052833813100b951896feaad395</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>IDGPackageService</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_4154d052833813100b951896feaad395</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-11-28 17:26:32</sys_updated_on>
+    </sys_script_include>
+</record_update>

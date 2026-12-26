@@ -1,0 +1,1507 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGScanOrchestrator</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Single entry point for an IDG scan: package collection, dependency discovery, three-way fingerprint comparison, read-only target verification, decisions, idempotent persistence and a deployment readiness report.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGScanOrchestrator</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGScanOrchestrator = Class.create();
+
+/*
+ * IDGScanOrchestrator
+ *
+ * THE single stable entry point for an IDG analysis. Everything the UI needs
+ * comes from run() or getScanReport(); no caller should drive the individual
+ * services directly.
+ *
+ * CONTRACT
+ *   run(options)              -> full scan report (see _report shape below)
+ *   getScanReport(scanSysId)  -> the same shape, rebuilt from persisted rows
+ *   listScans(limit)          -> scan history for the UI
+ *
+ *   options = {
+ *     root_update_set    : sys_update_set sys_id            (required)
+ *     target_environment : x_2331182_intell_0_env sys_id    (optional)
+ *     requested_by       : sys_user sys_id                  (defaults to current user)
+ *     dry_run            : true  -> never calls the target, every target_status UNKNOWN
+ *     persist            : false -> compute only, write no findings
+ *     max_depth / max_nodes / root_limit / root_offset  -> batching controls
+ *   }
+ *
+ * THE 14-STEP LIFECYCLE
+ *    1 validate the request
+ *    2 load the selected Update Set
+ *    3 discover parent and child Update Sets      (IDGPackageService)
+ *    4 build the package inventory                (IDGUpdateSetService)
+ *    5 resolve update XML rows into root records
+ *    6 resolve logical identities                 (IDGDependencyIdentity)
+ *    7 current DEV fingerprints                   (IDGFingerprintService)
+ *    8 captured package fingerprints              (getPackageFingerprint)
+ *    9 read-only target verification              (IDGTargetVerificationService)
+ *   10 discover dependencies + build the graph    (IDGDependencyGraph)
+ *   11 run the decision engine                    (IDGDecisionEngine)
+ *   12 persist findings idempotently
+ *   13 roll up counters, readiness and history
+ *   14 return the structured report
+ *
+ * SAFETY INVARIANTS
+ *   - Target verification is READ-ONLY. verifyReadOnly() is used, so the DEV
+ *     environment record is never mutated by a scan.
+ *   - A target is NEVER written to, and nothing is ever captured, committed or
+ *     deployed. Every finding is persisted with decision 'pending' so capture
+ *     stays a human action.
+ *   - Target state is NEVER fabricated. No target, a dry run, or a failed
+ *     verification all yield target_status UNKNOWN.
+ *   - Persistence writes ONLY to x_2331182_intell_0_scan and
+ *     x_2331182_intell_0_finding. It never touches configuration records, so
+ *     the ExampleOrderUtils / "TEST" business rule fixtures cannot be altered.
+ *   - Every stage is wrapped: a stage failure is recorded on the scan and in
+ *     errors[], never thrown, so partial results and history survive.
+ *   - readiness can never be 'ready' when analysis_complete is false.
+ *
+ * SCOPE SAFETY
+ *   Orchestration only. No GlideDBObjectManager, no GlideRecord.getFields(),
+ *   no GlideTableHierarchy, no GlideDigest, no gs.print.
+ */
+IDGScanOrchestrator.prototype = {
+
+    initialize: function () {
+        this.SCAN_TABLE = 'x_2331182_intell_0_scan';
+        this.FINDING_TABLE = 'x_2331182_intell_0_finding';
+        this.ENV_TABLE = 'x_2331182_intell_0_env';
+
+        this.STATE_QUEUED = '1';
+        this.STATE_RUNNING = '2';
+        this.STATE_COMPLETED = '3';
+        this.STATE_FAILED = '4';
+
+        this.MAX_FINDINGS = 2000;
+        this.VERIFY_BATCH = 50;
+        this.MAX_ERROR_DETAILS = 3800;
+
+        this.initErrors = [];
+
+        this.packageService = this._construct('IDGPackageService', function () {
+            return new IDGPackageService();
+        });
+        this.updateSetService = this._construct('IDGUpdateSetService', function () {
+            return new IDGUpdateSetService();
+        });
+        this.graph = this._construct('IDGDependencyGraph', function () {
+            return new IDGDependencyGraph();
+        });
+        this.identityService = this._construct('IDGDependencyIdentity', function () {
+            return new IDGDependencyIdentity();
+        });
+        this.fingerprintService = this._construct('IDGFingerprintService', function () {
+            return new IDGFingerprintService();
+        });
+        this.decisionEngine = this._construct('IDGDecisionEngine', function () {
+            return new IDGDecisionEngine();
+        });
+        this.verificationService = this._construct('IDGTargetVerificationService', function () {
+            return new IDGTargetVerificationService();
+        });
+        this.meta = this._construct('IDGTableMeta', function () {
+            return new IDGTableMeta();
+        });
+    },
+
+    _construct: function (name, factory) {
+        try {
+            return factory();
+        } catch (ex) {
+            this.initErrors.push('Could not construct ' + name + ': ' +
+                (ex && ex.message ? ex.message : ex));
+            return null;
+        }
+    },
+
+    // ================================================================= run
+
+    run: function (options) {
+        options = options || {};
+
+        var report = this._newReport(options);
+        var scanGr = null;
+
+        for (var e = 0; e < this.initErrors.length; e++) {
+            report.errors.push(this.initErrors[e]);
+        }
+
+        // ---- 1. validate ------------------------------------------------
+        var selectedUpdateSet = String(options.root_update_set || '');
+
+        if (!selectedUpdateSet) {
+            report.errors.push('root_update_set is required.');
+            report.analysis_complete = false;
+            report.readiness = 'blocked';
+            return report;
+        }
+
+        // A child selection means the complete parent package, including siblings.
+        var rootResolution = this.packageService.resolveRoot(selectedUpdateSet);
+        if (!rootResolution || rootResolution.success !== true) {
+            report.errors = report.errors.concat(rootResolution && rootResolution.errors ?
+                rootResolution.errors : ['Could not resolve the selected Update Set package root.']);
+            report.analysis_complete = false;
+            report.readiness = 'blocked';
+            return report;
+        }
+        var rootUpdateSet = String(rootResolution.root);
+        report.selected_update_set = selectedUpdateSet;
+        report.root_update_set = rootUpdateSet;
+        options.root_update_set = rootUpdateSet;
+
+        // ---- 2. load the canonical package root -------------------------
+        var usGr = new GlideRecord('sys_update_set');
+
+        if (!usGr.get(rootUpdateSet)) {
+            report.errors.push('Update Set not found: ' + rootUpdateSet);
+            report.analysis_complete = false;
+            report.readiness = 'blocked';
+            return report;
+        }
+
+        report.root_update_set = rootUpdateSet;
+        report.root_update_set_name = String(usGr.getValue('name') || '');
+        report.root_update_set_state = String(usGr.getValue('state') || '');
+
+        var targetEnvironment = String(options.target_environment || '');
+        report.target_environment = targetEnvironment;
+        report.dry_run = options.dry_run === true;
+
+        var captureAllowed = false;
+
+        if (targetEnvironment) {
+            var envGr = new GlideRecord(this.ENV_TABLE);
+
+            if (envGr.get(targetEnvironment)) {
+                report.target_environment_name = String(envGr.getValue('name') || '');
+                report.target_environment_type = String(envGr.getValue('environment') || '');
+                captureAllowed = String(envGr.getValue('capture_allowed')) === 'true' ||
+                    String(envGr.getValue('capture_allowed')) === '1';
+            } else {
+                report.warnings.push('Target environment not found: ' + targetEnvironment +
+                    '. Target state will be reported as UNKNOWN.');
+                targetEnvironment = '';
+            }
+        } else {
+            report.warnings.push('No target environment selected, so the state of each ' +
+                'dependency on the target was not verified.');
+        }
+
+        report.capture_allowed = captureAllowed;
+
+        // Create the scan record (history survives even if a later stage fails).
+        scanGr = this._createScan(report, options);
+
+        if (!scanGr) {
+            report.errors.push('Could not create the scan record; nothing was persisted.');
+            report.analysis_complete = false;
+            report.readiness = 'blocked';
+            return report;
+        }
+
+        report.scan_sys_id = String(scanGr.getUniqueValue());
+        report.scan_number = String(scanGr.getValue('number') || '');
+
+        try {
+            // ---- 3. parent + child Update Sets --------------------------
+            var pkg = this.packageService.collect(rootUpdateSet);
+
+            report.package.members = pkg.members || [];
+            report.package.truncated = pkg.truncated === true;
+            report.package.omitted = pkg.omitted || [];
+            report.package.errors = pkg.errors || [];
+            report.package.count = report.package.members.length;
+
+            for (var pe = 0; pe < report.package.errors.length; pe++) {
+                report.errors.push('Package: ' + report.package.errors[pe]);
+            }
+
+            if (report.package.truncated) {
+                report.warnings.push('Update Set package collection was truncated.');
+            }
+
+            // ---- 4. package inventory -----------------------------------
+            var updates = this.updateSetService.getPackageUpdates(report.package.members);
+
+            report.updates.count = (updates.updates || []).length;
+            report.updates.duplicates = updates.duplicates || [];
+            report.updates.skipped = updates.skipped || [];
+            report.updates.truncated = updates.truncated === true;
+            report.updates.errors = updates.errors || [];
+
+            for (var ue = 0; ue < report.updates.errors.length; ue++) {
+                report.errors.push('Update XML: ' + report.updates.errors[ue]);
+            }
+
+            if (report.updates.truncated) {
+                report.warnings.push('Update XML collection was truncated.');
+            }
+
+            if (report.updates.duplicates.length) {
+                report.warnings.push(report.updates.duplicates.length + ' logical record(s) are ' +
+                    'captured in more than one Update Set in this package.');
+            }
+
+            // ---- 5. resolve update XML into root records ----------------
+            var resolved = this._resolveRoots(updates.updates || [], report);
+
+            report.roots.count = resolved.roots.length;
+            report.roots.unresolved = resolved.unresolved;
+
+            if (resolved.unresolved.length) {
+                report.warnings.push(resolved.unresolved.length + ' update XML row(s) could not ' +
+                    'be resolved to a configuration record.');
+            }
+
+            if (!resolved.roots.length) {
+                report.errors.push('No configuration records could be resolved from this ' +
+                    'Update Set package, so there is nothing to analyse.');
+                return this._finish(report, scanGr);
+            }
+
+            // ---- 6/8. in-package identity set + captured fingerprints ---
+            var packageIndex = this._buildPackageIndex(resolved.roots, report);
+
+            // ---- 10. dependency graph ----------------------------------
+            var graphOptions = {};
+
+            if (options.max_depth) {
+                graphOptions.maxDepth = options.max_depth;
+            }
+            if (options.max_nodes) {
+                graphOptions.maxNodes = options.max_nodes;
+            }
+            if (options.root_limit) {
+                graphOptions.rootLimit = options.root_limit;
+            }
+            if (options.root_offset) {
+                graphOptions.rootOffset = options.root_offset;
+            }
+
+            var graphResult = this.graph.analyze(resolved.roots, graphOptions);
+
+            report.graph.nodes = (graphResult.nodes || []).length;
+            report.graph.edges = (graphResult.edges || []).length;
+            report.graph.truncated = graphResult.truncated === true;
+            report.graph.counts = graphResult.counts || {};
+            report.graph.truncation = graphResult.truncation || {};
+            report.manual_review = graphResult.manualReview || [];
+            report.manual_review_occurrences = graphResult.manualReviewTotal || 0;
+
+            for (var ge = 0; ge < (graphResult.errors || []).length; ge++) {
+                report.errors.push('Graph: ' + graphResult.errors[ge]);
+            }
+
+            if (report.graph.truncated) {
+                var hit = report.graph.truncation.limits_hit || {};
+                var notAnalysed = report.graph.truncation.dependencies_not_analysed || 0;
+
+                report.warnings.push('Dependency analysis was truncated (' +
+                    JSON.stringify(hit) + ')' +
+                    (notAnalysed ? '; at least ' + notAnalysed +
+                        ' dependency record(s) were not analysed' : '') +
+                    '. The scan is INCOMPLETE.');
+
+                // Structured analyzer-level attribution, surfaced for the UI.
+                report.truncation_details =
+                    report.graph.truncation.analyzer_truncations || [];
+
+                for (var at = 0; at < report.truncation_details.length; at++) {
+                    report.warnings.push(report.truncation_details[at].reason);
+                }
+            }
+
+            // ---- 7. source fingerprints for every node ------------------
+            // ---- 9. target verification (read-only) ---------------------
+            var nodes = graphResult.nodes || [];
+            var targetMap = this._verifyTarget(nodes, targetEnvironment, report);
+
+            // ---- 11. decisions ------------------------------------------
+            var analysisComplete = !report.graph.truncated &&
+                !report.package.truncated &&
+                !report.updates.truncated &&
+                report.roots.unresolved.length === 0 &&
+                report.errors.length === 0;
+
+            report.analysis_complete = analysisComplete;
+
+            var decisions = this._decide(nodes, packageIndex, targetMap, captureAllowed,
+                analysisComplete, report);
+
+            report.decisions = decisions;
+
+            // ---- 12. persist findings -----------------------------------
+            if (options.persist !== false) {
+                report.persisted = this._persistFindings(report.scan_sys_id, decisions, report);
+            } else {
+                report.warnings.push('persist=false, so no findings were written.');
+            }
+
+            // ---- 13. roll up --------------------------------------------
+            this._rollUp(report, decisions);
+
+            return this._finish(report, scanGr);
+
+        } catch (ex) {
+            report.errors.push('Scan failed: ' + (ex && ex.message ? ex.message : ex));
+            report.analysis_complete = false;
+            return this._finish(report, scanGr, true);
+        }
+    },
+
+    // ======================================================== stage helpers
+
+    _createScan: function (report, options) {
+        try {
+            var gr = new GlideRecord(this.SCAN_TABLE);
+            gr.initialize();
+            gr.setValue('root_update_set', report.root_update_set);
+
+            if (report.target_environment) {
+                gr.setValue('target_environment', report.target_environment);
+            }
+
+            gr.setValue('requested_by', String(options.requested_by || gs.getUserID()));
+            gr.setValue('state', this.STATE_RUNNING);
+            gr.setValue('readiness', 'unknown');
+            gr.setValue('started', new GlideDateTime().getValue());
+            gr.setValue('total_dependencies', 0);
+            gr.setValue('missing_dependencies', 0);
+            gr.setValue('outdated_dependencies', 0);
+            gr.setValue('included_dependencies', 0);
+            gr.setValue('manual_review_count', 0);
+
+            var sysId = gr.insert();
+
+            if (!sysId) {
+                return null;
+            }
+
+            var fresh = new GlideRecord(this.SCAN_TABLE);
+
+            return fresh.get(sysId) ? fresh : null;
+        } catch (ex) {
+            report.errors.push('Could not create scan record: ' +
+                (ex && ex.message ? ex.message : ex));
+            return null;
+        }
+    },
+
+    /*
+     * sys_update_xml.name is conventionally '<table>_<sys_id>'. Split on the
+     * LAST underscore, verify the table exists and the record is readable.
+     * A row that cannot be resolved is REPORTED, never invented.
+     */
+    _resolveRoots: function (updates, report) {
+        var roots = [];
+        var unresolved = [];
+        var seen = {};
+
+        for (var i = 0; i < updates.length; i++) {
+
+            var update = updates[i];
+            var name = String(update.name || '');
+            var cut = name.lastIndexOf('_');
+
+            if (cut < 1) {
+                unresolved.push({
+                    update_xml: update.sys_id,
+                    name: name,
+                    type: update.type,
+                    reason: 'Update XML name is not in the <table>_<sys_id> form.'
+                });
+                continue;
+            }
+
+            var table = name.substring(0, cut);
+            var sysId = name.substring(cut + 1);
+
+            if (!/^[0-9a-f]{32}$/i.test(sysId)) {
+                unresolved.push({
+                    update_xml: update.sys_id,
+                    name: name,
+                    type: update.type,
+                    reason: 'Update XML name does not end in a sys_id.'
+                });
+                continue;
+            }
+
+            if (!this.meta || !this.meta.tableExists(table)) {
+                unresolved.push({
+                    update_xml: update.sys_id,
+                    name: name,
+                    type: update.type,
+                    table: table,
+                    reason: 'Table ' + table + ' does not exist on this instance.'
+                });
+                continue;
+            }
+
+            var key = table + '|' + sysId;
+
+            if (seen[key]) {
+                // Later capture of the same record: keep the newest update_xml.
+                continue;
+            }
+
+            var probe = new GlideRecord(table);
+
+            if (!probe.isValid() || !probe.get(sysId)) {
+                unresolved.push({
+                    update_xml: update.sys_id,
+                    name: name,
+                    type: update.type,
+                    table: table,
+                    sys_id: sysId,
+                    reason: 'Record no longer exists on this instance (it may have been deleted ' +
+                        'after capture).'
+                });
+                continue;
+            }
+
+            seen[key] = true;
+
+            roots.push({
+                table: table,
+                sys_id: sysId,
+                update_xml: update.sys_id,
+                update_set: update.update_set,
+                update_set_name: update.update_set_name,
+                type: update.type,
+                target_name: update.target_name
+            });
+        }
+
+        return { roots: roots, unresolved: unresolved };
+    },
+
+    /*
+     * Build the in-package index keyed by LOGICAL IDENTITY (not sys_id), and
+     * capture the package fingerprint for each root. This is what makes
+     * "already included" an identity-based judgement and what gives the
+     * decision engine its third state.
+     */
+    _buildPackageIndex: function (roots, report) {
+        var index = {};
+        var calculated = 0;
+        var unverifiable = 0;
+
+        for (var i = 0; i < roots.length; i++) {
+
+            var root = roots[i];
+            var entry = {
+                table: root.table,
+                sys_id: root.sys_id,
+                update_xml: root.update_xml,
+                update_set_name: root.update_set_name,
+                identity: '',
+                package_fingerprint: '',
+                package_fingerprint_status: 'UNVERIFIABLE',
+                package_fingerprint_message: '',
+                package_algorithm_version: '',
+                package_policy_version: ''
+            };
+
+            try {
+                var identity = this.identityService.getIdentity(root.table, root.sys_id);
+
+                if (identity && identity.status === 'RESOLVED') {
+                    entry.identity = identity.identity;
+                }
+            } catch (exIdentity) {
+                entry.package_fingerprint_message = 'Identity error: ' +
+                    (exIdentity && exIdentity.message ? exIdentity.message : exIdentity);
+            }
+
+            try {
+                var pkgFp = this.fingerprintService.getPackageFingerprint(root.update_xml);
+
+                entry.package_fingerprint_status = pkgFp.status;
+                entry.package_fingerprint = pkgFp.fingerprint || '';
+                entry.package_fingerprint_message = pkgFp.error || '';
+                entry.package_algorithm_version = pkgFp.algorithm_version || '';
+                entry.package_policy_version = pkgFp.policy_version || '';
+
+                if (pkgFp.status === 'CALCULATED') {
+                    calculated++;
+                } else {
+                    unverifiable++;
+                }
+            } catch (exFp) {
+                unverifiable++;
+                entry.package_fingerprint_message = 'Package fingerprint error: ' +
+                    (exFp && exFp.message ? exFp.message : exFp);
+            }
+
+            // Index by identity when available, and always by table|sys_id.
+            if (entry.identity) {
+                index[entry.identity] = entry;
+            }
+
+            index[root.table + '|' + root.sys_id] = entry;
+        }
+
+        report.package.fingerprints_calculated = calculated;
+        report.package.fingerprints_unverifiable = unverifiable;
+
+        if (unverifiable > 0) {
+            report.warnings.push(unverifiable + ' captured payload(s) could not be ' +
+                'fingerprinted, so it cannot be proven whether the package holds the current ' +
+                'version of those records.');
+        }
+
+        return index;
+    },
+
+    /*
+     * READ-ONLY target verification, in bounded batches.
+     * No target, dry run, or any failure -> UNKNOWN. Never fabricated.
+     */
+    _verifyTarget: function (nodes, targetEnvironment, report) {
+        var map = {};
+
+        report.target.attempted = false;
+        report.target.checked = 0;
+        report.target.contract_warnings = [];
+        report.target.status_persisted = false;
+        report.target.excluded = [];
+        report.target.exclusion_index = {};
+
+        if (!targetEnvironment || report.dry_run === true || !this.verificationService) {
+            report.target.reason = report.dry_run === true ?
+                'Dry run: the target was not contacted.' :
+                'No target environment selected, so target state was not verified.';
+            return map;
+        }
+
+        var items = [];
+
+        for (var i = 0; i < nodes.length; i++) {
+            var node = nodes[i];
+            var nodeKey = node.table + '|' + node.sys_id;
+            var identityStatus = String(node.identity_status || 'RESOLVED');
+            var exclusionReason = '';
+
+            if (identityStatus !== 'RESOLVED') {
+                exclusionReason = 'Identity status is ' + identityStatus +
+                    ', so the dependency cannot be matched reliably on the target.';
+            } else {
+                var validation = this.identityService.validateIdentity(node.identity, node.table);
+                if (!validation || validation.valid !== true) {
+                    exclusionReason = 'Identity failed outbound validation: ' +
+                        (validation && validation.reason ? validation.reason : 'Invalid identity.');
+                }
+            }
+
+            if (exclusionReason) {
+                report.target.excluded.push({
+                    table: node.table,
+                    sys_id: node.sys_id,
+                    identity: node.identity || '',
+                    identity_status: identityStatus,
+                    reason: exclusionReason
+                });
+                report.target.exclusion_index[nodeKey] = exclusionReason;
+                continue;
+            }
+
+            items.push({ identity: node.identity, table: node.table });
+        }
+
+        report.target.excluded_count = this._countKeys(report.target.exclusion_index);
+
+        if (!items.length) {
+            report.target.reason = 'No dependency had a resolved, valid logical identity. ' +
+                report.target.excluded_count + ' dependency/dependencies were excluded with a recorded reason.';
+            return map;
+        }
+
+        report.target.attempted = true;
+        var offset = 0;
+        var anyUsableResults = false;
+        var batchFailures = 0;
+
+        while (offset < items.length) {
+            var batch = items.slice(offset, offset + this.VERIFY_BATCH);
+            offset += this.VERIFY_BATCH;
+
+            try {
+                var response = this.verificationService.verifyReadOnly(targetEnvironment, batch);
+
+                if (!response) {
+                    batchFailures++;
+                    report.warnings.push('Target verification returned an empty response for a batch of ' +
+                        batch.length + ' item(s).');
+                    continue;
+                }
+
+                if (response.contract_warnings && response.contract_warnings.length) {
+                    report.target.contract_warnings = report.target.contract_warnings.concat(
+                        response.contract_warnings
+                    );
+                }
+
+                /*
+                 * IMPORTANT FIX:
+                 * verifyReadOnly can return success=false AND a complete results[] array.
+                 * This happens when one item in a batch fails identity/contract validation,
+                 * while other items in that same batch were successfully checked.
+                 * Do NOT discard the valid MISSING/EXISTS results just because the batch
+                 * summary is false. Process every per-item result first, then record the
+                 * batch-level warning. Results that are absent remain UNKNOWN by design.
+                 */
+                if (response.success !== true) {
+                    batchFailures++;
+                    report.warnings.push('Target verification batch reported partial/failure status: ' +
+                        (response.message || 'One or more items could not be verified.') +
+                        '. Returned per-item results were still processed.');
+                }
+
+                var results = Array.isArray(response.results) ? response.results : [];
+
+                if (results.length !== batch.length) {
+                    report.warnings.push('Target verification result count mismatch. Requested ' +
+                        batch.length + ', received ' + results.length +
+                        '. Items without a result remain UNKNOWN.');
+                }
+
+                for (var r = 0; r < results.length; r++) {
+                    var result = results[r];
+                    if (!result || !result.identity) {
+                        report.warnings.push('Target returned a result without an identity at index ' + r + '.');
+                        continue;
+                    }
+
+                    var targetStatus = String(result.status || 'UNKNOWN').toUpperCase();
+                    if (['EXISTS', 'MISSING', 'AMBIGUOUS', 'INVALID', 'UNSUPPORTED',
+                         'ACCESS_DENIED', 'UNKNOWN'].indexOf(targetStatus) === -1) {
+                        targetStatus = 'UNKNOWN';
+                        result.status = 'UNKNOWN';
+                        result.target_message = result.target_message ||
+                            'Target returned an unrecognised verification status.';
+                    }
+
+                    map[String(result.identity)] = result;
+                    report.target.checked++;
+                    anyUsableResults = true;
+                }
+            } catch (ex) {
+                batchFailures++;
+                var errorMessage = ex && ex.message ? ex.message : String(ex);
+                report.warnings.push('Target verification exception: ' + errorMessage);
+                gs.error('[IDG] Target verification exception: ' + errorMessage);
+            }
+        }
+
+        report.target.partial_success = batchFailures > 0 && anyUsableResults;
+        if (report.target.checked === 0) {
+            report.target.reason = 'Target verification was attempted, but no per-item result was received. ' +
+                'Check the environment URL, endpoint path, connection alias, authentication and target API logs.';
+        } else if (batchFailures > 0) {
+            report.target.reason = 'Some target results were received; one or more batches reported errors. ' +
+                'Dependencies without a valid result remain UNKNOWN and require review.';
+        } else {
+            report.target.reason = 'Target verification completed for ' + report.target.checked + ' item(s).';
+        }
+
+        return map;
+    },
+
+    /*
+     * Run the decision engine for every node, feeding it all three states.
+     */
+    _getDependencyDisplayName: function (node) {
+        var table = String(node && node.table || '');
+        var sysId = String(node && node.sys_id || '');
+        if (!table || !sysId) return table || 'Dependency';
+
+        try {
+            var record = new GlideRecord(table);
+            if (record.isValid() && record.get(sysId)) {
+                if (table === 'sys_db_object') {
+                    var tableName = String(record.getValue('name') || '');
+                    return /^x_[a-z0-9_]+$/i.test(tableName) ?
+                        'Custom table: ' + tableName : table;
+                }
+                var name = '';
+                if (record.isValidField('name')) name = String(record.getValue('name') || '');
+                if (!name && record.isValidField('title')) name = String(record.getValue('title') || '');
+                if (!name) name = String(record.getDisplayValue() || '');
+                if (name) return name;
+            }
+        } catch (ex) {
+            // Keep analysis running; use a safe table label as fallback.
+        }
+        return String(node.dependency_name || node.name || table);
+    },
+
+    _decide: function (nodes, packageIndex, targetMap, captureAllowed, analysisComplete, report) {
+        var decisions = [];
+
+        for (var i = 0; i < nodes.length; i++) {
+
+            var node = nodes[i];
+            var identity = node.identity || '';
+            var fallbackKey = node.table + '|' + node.sys_id;
+
+            // --- 7. current DEV fingerprint
+            var source = { status: 'UNVERIFIED', fingerprint: '' };
+
+            try {
+                source = this.fingerprintService.getRecordFingerprint(node.table, node.sys_id);
+            } catch (exFp) {
+                report.errors.push('Fingerprint failed for ' + fallbackKey + ': ' +
+                    (exFp && exFp.message ? exFp.message : exFp));
+            }
+
+            // --- in-package state (identity first, then table|sys_id)
+            var pkgEntry = (identity && packageIndex[identity]) || packageIndex[fallbackKey] || null;
+            var inPackage = pkgEntry !== null;
+
+            // --- target state
+            var targetResult = identity ? targetMap[identity] : null;
+
+            /*
+             * If this dependency was deliberately NOT sent for verification,
+             * carry the recorded reason onto the finding so the report explains
+             * why the target state is unknown.
+             */
+            var exclusionReason = (report.target.exclusion_index || {})[fallbackKey] || '';
+
+            var input = {
+                identity: identity,
+                identity_status: node.identity_status || 'RESOLVED',
+                table: node.table,
+                name: this._getDependencyDisplayName(node),
+                required: node.required === true,
+                confidence: node.confidence || 'MEDIUM',
+                discovery_method: node.discovery_method || '',
+                evidence: node.evidence || [],
+
+                in_package: inPackage,
+                package_fingerprint: pkgEntry ? pkgEntry.package_fingerprint : '',
+                package_fingerprint_status: pkgEntry ? pkgEntry.package_fingerprint_status : '',
+                package_fingerprint_message: pkgEntry ? pkgEntry.package_fingerprint_message : '',
+                package_algorithm_version: pkgEntry ? pkgEntry.package_algorithm_version : '',
+                package_policy_version: pkgEntry ? pkgEntry.package_policy_version : '',
+
+                source_fingerprint: source.fingerprint || '',
+                source_fingerprint_status: source.status || 'UNVERIFIED',
+                source_algorithm_version: source.algorithm_version || '',
+                source_policy_version: source.policy_version || '',
+
+                target_status: targetResult ? targetResult.status : 'UNKNOWN',
+				target_environment_selected: !!report.target_environment,
+                target_fingerprint: targetResult ? (targetResult.target_fingerprint || '') : '',
+                target_fingerprint_status: targetResult ?
+                    (targetResult.target_fingerprint_status || 'UNVERIFIED') : 'UNVERIFIED',
+                target_algorithm_version: targetResult ? (targetResult.algorithm_version || '') : '',
+                target_policy_version: targetResult ? (targetResult.policy_version || '') : '',
+
+                capture_allowed: captureAllowed,
+                // Global scan incompleteness is shown in the report, but must not
+                // turn every otherwise-verifiable dependency into UNKNOWN.
+                // Only real safety-limit truncation blocks an individual decision.
+                truncated: report.graph.truncated === true ||
+                    report.package.truncated === true || report.updates.truncated === true,
+                analyzer_error: '',
+                policy_excluded: false
+            };
+
+            var verdict;
+
+            // A package root can be compared locally even when its record type has
+            // no stable cross-instance natural key. Use table|sys_id only to locate
+            // its own package row, then compare canonical source/payload fingerprints.
+            // This never claims target equivalence; it only proves the package carries
+            // the current source payload.
+            var unresolvedPackageComparison =
+                inPackage && input.identity_status !== 'RESOLVED' && pkgEntry &&
+                pkgEntry.package_fingerprint_status === 'CALCULATED' &&
+                source.status === 'CALCULATED' &&
+                (!pkgEntry.package_algorithm_version || !source.algorithm_version ||
+                    pkgEntry.package_algorithm_version === source.algorithm_version) &&
+                (!pkgEntry.package_policy_version || !source.policy_version ||
+                    pkgEntry.package_policy_version === source.policy_version) &&
+                !!pkgEntry.package_fingerprint && !!source.fingerprint;
+
+            if (unresolvedPackageComparison) {
+                if (pkgEntry.package_fingerprint === source.fingerprint) {
+                    verdict = {
+                        decision: 'ALREADY_INCLUDED',
+                        reason: node.table + ' is captured in the selected package and the ' +
+                            'captured payload fingerprint matches the current source. Target ' +
+                            'identity could not be verified, but no additional capture is needed.',
+                        remediation: '',
+                        required: false,
+                        blocking: false,
+                        confidence: node.confidence || 'MEDIUM',
+                        package_status: 'included',
+                        target_status: 'UNKNOWN'
+                    };
+                } else {
+                    verdict = {
+                        decision: 'OUTDATED_CAPTURED_VERSION',
+                        reason: node.table + ' is captured in the selected package, but its ' +
+                            'payload fingerprint differs from the current source. Re-capture it.',
+                        remediation: 'Re-capture this record into the current Update Set.',
+                        required: true,
+                        blocking: true,
+                        confidence: node.confidence || 'MEDIUM',
+                        package_status: 'included',
+                        target_status: 'UNKNOWN'
+                    };
+                }
+            } else {
+                try {
+                    verdict = this.decisionEngine.decide(input);
+                } catch (exDecide) {
+                verdict = {
+                    decision: 'UNKNOWN',
+                    reason: 'The decision engine failed for this dependency: ' +
+                        (exDecide && exDecide.message ? exDecide.message : exDecide),
+                    blocking: true,
+                    required: true
+                };
+                }
+            }
+
+            // Never expose a generic sys_db_object dependency.
+            // Show only a required custom table proven missing on the selected target.
+            if (node.table === 'sys_db_object') {
+                var customTableName = '';
+                try {
+                    var tableDefinition = new GlideRecord('sys_db_object');
+                    if (tableDefinition.get(node.sys_id)) {
+                        customTableName = String(tableDefinition.getValue('name') || '');
+                    }
+                } catch (tableNameError) {
+                    customTableName = '';
+                }
+
+                if (!/^x_[a-z0-9_]+$/i.test(customTableName) ||
+                    node.required !== true ||
+                    inPackage ||
+                    !report.target_environment ||
+                    !targetResult ||
+                    targetResult.status !== 'MISSING') {
+                    continue;
+                }
+                input.name = 'Custom table: ' + customTableName;
+            }
+
+            decisions.push({
+                key: node.key || fallbackKey,
+                identity: identity,
+                identity_status: input.identity_status,
+                table: node.table,
+                sys_id: node.sys_id,
+                name: input.name,
+                depth: node.depth,
+                discovery_method: input.discovery_method,
+                decision: verdict.decision,
+                reason: verdict.reason,
+                remediation: verdict.remediation || '',
+                required: verdict.required === true,
+                blocking: verdict.blocking === true,
+                confidence: verdict.confidence || input.confidence,
+                package_status: verdict.package_status || (inPackage ? 'included' : 'not_included'),
+                target_status: verdict.target_status || input.target_status,
+                source_fingerprint: input.source_fingerprint,
+                package_fingerprint: input.package_fingerprint,
+                target_fingerprint: input.target_fingerprint,
+                source_update_xml: pkgEntry ? pkgEntry.update_xml : '',
+                target_exclusion_reason: exclusionReason,
+                target_message: targetResult ? (targetResult.message || '') : '',
+                evidence: input.evidence
+            });
+        }
+
+        return decisions;
+    },
+
+    /*
+     * IDEMPOTENT persistence. Matched on scan + dependency_identity, falling
+     * back to scan + dependency_table + dependency_sys_id when identity is
+     * empty, so re-running a scan updates rows instead of duplicating them.
+     *
+     * Writes ONLY to the finding table -- configuration records, including the
+     * ExampleOrderUtils / "TEST" business rule fixtures, are never touched.
+     */
+    _persistFindings: function (scanSysId, decisions, report) {
+        var stats = { inserted: 0, updated: 0, skipped: 0, errors: 0, truncated: false };
+
+        if (!scanSysId) {
+            return stats;
+        }
+
+        var limit = Math.min(decisions.length, this.MAX_FINDINGS);
+
+        if (decisions.length > this.MAX_FINDINGS) {
+            stats.truncated = true;
+            report.warnings.push('Only the first ' + this.MAX_FINDINGS + ' of ' +
+                decisions.length + ' findings were persisted.');
+        }
+
+        for (var i = 0; i < limit; i++) {
+
+            var d = decisions[i];
+
+            try {
+                var existing = new GlideRecord(this.FINDING_TABLE);
+                existing.addQuery('scan', scanSysId);
+
+                if (d.identity) {
+                    existing.addQuery('dependency_identity', d.identity);
+                } else {
+                    existing.addQuery('dependency_table', d.table);
+                    existing.addQuery('dependency_sys_id', d.sys_id);
+                }
+
+                existing.setLimit(1);
+                existing.query();
+
+                var isUpdate = existing.next();
+                var gr = isUpdate ? existing : new GlideRecord(this.FINDING_TABLE);
+
+                if (!isUpdate) {
+                    gr.initialize();
+                    gr.setValue('scan', scanSysId);
+                }
+
+                this._applyFinding(gr, d);
+
+                var ok = isUpdate ? gr.update() : gr.insert();
+
+                if (ok) {
+                    if (isUpdate) {
+                        stats.updated++;
+                    } else {
+                        stats.inserted++;
+                    }
+                } else {
+                    stats.errors++;
+                }
+            } catch (ex) {
+                stats.errors++;
+
+                if (stats.errors <= 3) {
+                    report.errors.push('Finding persistence failed for ' + d.table + ':' +
+                        d.sys_id + ' - ' + (ex && ex.message ? ex.message : ex));
+                }
+            }
+        }
+
+        return stats;
+    },
+
+    _applyFinding: function (gr, d) {
+        var engine = this.decisionEngine;
+
+        gr.setValue('dependency_table', d.table);
+        gr.setValue('dependency_sys_id', d.sys_id);
+        gr.setValue('dependency_name', this._truncate(d.name, 255));
+        gr.setValue('dependency_identity', this._truncate(d.identity, 255));
+        gr.setValue('source_record_table', this._sourceTable(d));
+        gr.setValue('source_record_identity', this._truncate(this._sourceIdentity(d), 255));
+
+        if (d.source_update_xml) {
+            gr.setValue('source_update_xml', d.source_update_xml);
+        }
+
+        gr.setValue('discovery_method', this._findingDiscoveryMethod(d.discovery_method));
+        gr.setValue('confidence', String(d.confidence || 'medium').toLowerCase());
+        gr.setValue('package_status', this._findingPackageStatus(d.package_status));
+        gr.setValue('target_status',
+            engine.toFindingTargetStatusForDecision(d.decision, d.target_status));
+        gr.setValue('recommendation', engine.toFindingRecommendation(d.decision));
+
+        // Always 'pending': capture is a human action, never automatic.
+        gr.setValue('decision', 'pending');
+
+        /*
+         * decision_reason carries the engine's plain-English explanation. The
+         * data policy only requires it for ignore / manual_remediation, but it
+         * is the audit trail for WHY the dependency is required, so it is
+         * always written. Target messages are already sanitised upstream.
+         */
+        var reason = d.reason || '';
+
+        if (d.remediation) {
+            reason += ' ' + d.remediation;
+        }
+
+        // Why the target was not consulted, or what the target replied.
+        if (d.target_exclusion_reason) {
+            reason += ' [Target not verified: ' + d.target_exclusion_reason + ']';
+        } else if (d.target_message) {
+            reason += ' [Target: ' + d.target_message + ']';
+        }
+
+        gr.setValue('decision_reason', this._truncate(reason, 1000));
+        gr.setValue('capture_allowed', false);
+        gr.setValue('source_fingerprint', this._truncate(d.source_fingerprint, 128));
+        gr.setValue('target_fingerprint', this._truncate(d.target_fingerprint, 128));
+
+        if (gr.isValidField('package_fingerprint')) {
+            gr.setValue('package_fingerprint', this._truncate(d.package_fingerprint, 128));
+        }
+    },
+
+    _sourceTable: function (d) {
+        var evidence = d.evidence || [];
+
+        if (evidence.length && evidence[0].source_table) {
+            return String(evidence[0].source_table);
+        }
+
+        return d.table;
+    },
+
+    _sourceIdentity: function (d) {
+        var evidence = d.evidence || [];
+
+        if (evidence.length && evidence[0].from) {
+            return String(evidence[0].from);
+        }
+
+        return '';
+    },
+
+    /*
+     * Graph discovery methods are richer than the finding table's four choices
+     * (PACKAGE, SCRIPT, RELATED_CONFIG, CHILD_CONFIG:<field>, DYNAMIC_REFERENCE,
+     * POLICY_RELATED_CONFIG...). The precise method stays in decision_reason
+     * and in the graph evidence; this only maps onto the stored choice.
+     */
+    _findingDiscoveryMethod: function (method) {
+        var value = String(method || '').toUpperCase();
+
+        if (value.indexOf('SCRIPT') !== -1) {
+            return 'script';
+        }
+
+        if (value.indexOf('RELATED') !== -1 || value.indexOf('CHILD') !== -1) {
+            return 'related_config';
+        }
+
+        if (value.indexOf('SPECIAL') !== -1) {
+            return 'special_handler';
+        }
+
+        return 'reference';
+    },
+
+    _findingPackageStatus: function (status) {
+        var value = String(status || '').toLowerCase();
+
+        if (value === 'included' || value === 'not_included' || value === 'excluded') {
+            return value;
+        }
+
+        return 'not_included';
+    },
+
+    /*
+     * Counters, capture list, readiness.
+     */
+    _rollUp: function (report, decisions) {
+        var summary = this.decisionEngine.summarise(decisions, {
+            truncated: report.graph.truncated === true,
+            analysis_complete: report.analysis_complete
+        });
+
+        report.summary = summary;
+        report.readiness = summary.readiness;
+
+        var counts = summary.counts || {};
+
+        report.counters.total = decisions.length;
+        report.counters.already_included = counts.ALREADY_INCLUDED || 0;
+        report.counters.satisfied = counts.SATISFIED || 0;
+        report.counters.capture_required = counts.CAPTURE_REQUIRED || 0;
+        report.counters.target_missing = counts.TARGET_MISSING || 0;
+        report.counters.configuration_mismatch = counts.CONFIGURATION_MISMATCH || 0;
+        report.counters.outdated_captured_version = counts.OUTDATED_CAPTURED_VERSION || 0;
+        report.counters.manual_review = (counts.MANUAL_REVIEW || 0) + (counts.AMBIGUOUS || 0);
+        report.counters.unknown = counts.UNKNOWN || 0;
+        report.counters.blocked = counts.BLOCKED || 0;
+        report.counters.excluded = counts.EXCLUDED || 0;
+
+        // The exact list a developer must act on.
+        for (var i = 0; i < decisions.length; i++) {
+            var d = decisions[i];
+
+            if (d.decision === 'CAPTURE_REQUIRED' ||
+                d.decision === 'OUTDATED_CAPTURED_VERSION' ||
+                (d.decision === 'CONFIGURATION_MISMATCH' && d.blocking) ||
+                d.decision === 'BLOCKED') {
+
+                report.capture_list.push({
+                    table: d.table,
+                    name: d.name,
+                    identity: d.identity,
+                    decision: d.decision,
+                    reason: d.reason,
+                    remediation: d.remediation
+                });
+            }
+        }
+    },
+
+    /*
+     * Close the scan: counters, readiness, completion, incompleteness summary.
+     */
+    _finish: function (report, scanGr, failed) {
+        if (!report.readiness) {
+            report.readiness = report.analysis_complete === false ?
+                'ready_with_warnings' : 'unknown';
+        }
+
+        // Never 'ready' when the analysis did not complete.
+        if (report.analysis_complete === false && report.readiness === 'ready') {
+            report.readiness = 'ready_with_warnings';
+        }
+
+        if (!scanGr) {
+            return report;
+        }
+
+        try {
+            scanGr.setValue('total_dependencies', report.counters.total);
+            scanGr.setValue('missing_dependencies',
+                report.counters.target_missing + report.counters.capture_required +
+                report.counters.blocked);
+            scanGr.setValue('outdated_dependencies',
+                report.counters.configuration_mismatch +
+                report.counters.outdated_captured_version);
+            scanGr.setValue('included_dependencies', report.counters.already_included);
+            scanGr.setValue('manual_review_count',
+                report.counters.manual_review + report.counters.unknown);
+            scanGr.setValue('readiness', report.readiness);
+            scanGr.setValue('completed', new GlideDateTime().getValue());
+            scanGr.setValue('state',
+                failed === true ? this.STATE_FAILED : this.STATE_COMPLETED);
+
+            var details = this._incompletenessSummary(report);
+
+            if (details) {
+                scanGr.setValue('error_details', this._truncate(details, this.MAX_ERROR_DETAILS));
+            }
+
+            scanGr.update();
+
+            report.scan_state = failed === true ? 'Failed' : 'Completed';
+        } catch (ex) {
+            report.errors.push('Could not finalise the scan record: ' +
+                (ex && ex.message ? ex.message : ex));
+        }
+
+        return report;
+    },
+
+    /*
+     * A human-readable account of everything that was NOT fully analysed.
+     * Never contains secrets: target messages are sanitised by the
+     * verification service before they reach here.
+     */
+    _incompletenessSummary: function (report) {
+        var lines = [];
+
+        if (report.analysis_complete === false) {
+            lines.push('ANALYSIS INCOMPLETE - this readiness verdict is provisional.');
+        }
+
+        if (report.package.truncated) {
+            lines.push('Update Set package collection truncated; omitted=' +
+                (report.package.omitted || []).length);
+        }
+
+        if (report.updates.truncated) {
+            lines.push('Update XML collection truncated.');
+        }
+
+        if (report.graph.truncated) {
+            var truncation = report.graph.truncation || {};
+
+            lines.push('Dependency graph truncated. Limits hit: ' +
+                JSON.stringify(truncation.limits_hit || {}) +
+                (truncation.dependencies_not_analysed ?
+                    '. At least ' + truncation.dependencies_not_analysed +
+                    ' dependency record(s) were NOT analysed.' : ''));
+
+            var analyzerTruncations = truncation.analyzer_truncations || [];
+
+            for (var a = 0; a < analyzerTruncations.length && a < 5; a++) {
+                var at = analyzerTruncations[a];
+
+                lines.push('  ANALYZER TRUNCATION: ' + at.analyzer + ' / ' + at.limit_type +
+                    ' limit=' + at.configured_limit +
+                    ' on ' + at.parent_table + '->' + at.dependency_table +
+                    ' processed=' + at.processed +
+                    ' remaining=' + (at.remaining_determinable ? at.remaining : 'undetermined') +
+                    ' continuation=' + at.continuation_supported +
+                    ' policy="' + at.policy + '"');
+            }
+        }
+
+        if ((report.roots.unresolved || []).length) {
+            lines.push(report.roots.unresolved.length +
+                ' update XML row(s) could not be resolved to a record.');
+        }
+
+        if (report.package.fingerprints_unverifiable) {
+            lines.push(report.package.fingerprints_unverifiable +
+                ' captured payload(s) could not be fingerprinted.');
+        }
+
+        if ((report.updates.duplicates || []).length) {
+            lines.push((report.updates.duplicates || []).length +
+                ' logical record(s) captured in more than one Update Set.');
+        }
+
+        if (report.target.attempted === false && report.target.reason) {
+            lines.push('Target: ' + report.target.reason);
+        }
+
+        if ((report.target.contract_warnings || []).length) {
+            lines.push('Target contract warnings: ' +
+                report.target.contract_warnings.slice(0, 5).join(' | '));
+        }
+
+        for (var i = 0; i < report.errors.length && i < 10; i++) {
+            lines.push('ERROR: ' + report.errors[i]);
+        }
+
+        for (var w = 0; w < report.warnings.length && w < 10; w++) {
+            lines.push('WARNING: ' + report.warnings[w]);
+        }
+
+        return lines.join('\n');
+    },
+
+    // ============================================================= read back
+
+    /*
+     * Rebuild the report shape from persisted rows so the UI can reload a past
+     * scan without re-analysing anything.
+     */
+    getScanReport: function (scanSysId) {
+        var report = this._newReport({});
+
+        var scan = new GlideRecord(this.SCAN_TABLE);
+
+        if (!scanSysId || !scan.get(String(scanSysId))) {
+            report.errors.push('Scan not found: ' + scanSysId);
+            return report;
+        }
+
+        report.scan_sys_id = String(scan.getUniqueValue());
+        report.scan_number = String(scan.getValue('number') || '');
+        report.root_update_set = String(scan.getValue('root_update_set') || '');
+        report.root_update_set_name = String(scan.getDisplayValue('root_update_set') || '');
+        report.target_environment = String(scan.getValue('target_environment') || '');
+        report.target_environment_name = String(scan.getDisplayValue('target_environment') || '');
+        report.readiness = String(scan.getValue('readiness') || 'unknown');
+        report.scan_state = String(scan.getDisplayValue('state') || '');
+        report.started = String(scan.getValue('started') || '');
+        report.completed = String(scan.getValue('completed') || '');
+
+        report.counters.total = parseInt(scan.getValue('total_dependencies') || '0', 10);
+        report.counters.target_missing = parseInt(scan.getValue('missing_dependencies') || '0', 10);
+        report.counters.configuration_mismatch =
+            parseInt(scan.getValue('outdated_dependencies') || '0', 10);
+        report.counters.already_included =
+            parseInt(scan.getValue('included_dependencies') || '0', 10);
+        report.counters.manual_review = parseInt(scan.getValue('manual_review_count') || '0', 10);
+
+        var details = String(scan.getValue('error_details') || '');
+
+        if (details) {
+            report.warnings.push(details);
+            report.analysis_complete = details.indexOf('ANALYSIS INCOMPLETE') === -1;
+        }
+
+        var finding = new GlideRecord(this.FINDING_TABLE);
+        finding.addQuery('scan', report.scan_sys_id);
+        finding.orderBy('dependency_table');
+        finding.query();
+
+        while (finding.next()) {
+            report.decisions.push({
+                table: String(finding.getValue('dependency_table') || ''),
+                sys_id: String(finding.getValue('dependency_sys_id') || ''),
+                name: String(finding.getValue('dependency_name') || ''),
+                identity: String(finding.getValue('dependency_identity') || ''),
+                recommendation: String(finding.getValue('recommendation') || ''),
+                target_status: String(finding.getValue('target_status') || ''),
+                package_status: String(finding.getValue('package_status') || ''),
+                confidence: String(finding.getValue('confidence') || ''),
+                discovery_method: String(finding.getValue('discovery_method') || ''),
+                reason: String(finding.getValue('decision_reason') || ''),
+                source_fingerprint: String(finding.getValue('source_fingerprint') || ''),
+                package_fingerprint: finding.isValidField('package_fingerprint') ?
+                    String(finding.getValue('package_fingerprint') || '') : '',
+                target_fingerprint: String(finding.getValue('target_fingerprint') || ''),
+                finding_sys_id: String(finding.getUniqueValue())
+            });
+        }
+
+        report.persisted.inserted = report.decisions.length;
+
+        return report;
+    },
+
+    /*
+     * Scan history for the UI.
+     */
+    listScans: function (limit) {
+        var rows = [];
+
+        var gr = new GlideRecord(this.SCAN_TABLE);
+        gr.orderByDesc('sys_created_on');
+        gr.setLimit(Number(limit || 20));
+        gr.query();
+
+        while (gr.next()) {
+            rows.push({
+                sys_id: String(gr.getUniqueValue()),
+                number: String(gr.getValue('number') || ''),
+                root_update_set: String(gr.getDisplayValue('root_update_set') || ''),
+                target_environment: String(gr.getDisplayValue('target_environment') || ''),
+                state: String(gr.getDisplayValue('state') || ''),
+                readiness: String(gr.getValue('readiness') || ''),
+                total_dependencies: parseInt(gr.getValue('total_dependencies') || '0', 10),
+                missing_dependencies: parseInt(gr.getValue('missing_dependencies') || '0', 10),
+                outdated_dependencies: parseInt(gr.getValue('outdated_dependencies') || '0', 10),
+                included_dependencies: parseInt(gr.getValue('included_dependencies') || '0', 10),
+                manual_review_count: parseInt(gr.getValue('manual_review_count') || '0', 10),
+                started: String(gr.getValue('started') || ''),
+                completed: String(gr.getValue('completed') || '')
+            });
+        }
+
+        return { success: true, count: rows.length, scans: rows };
+    },
+
+    // ================================================================ shared
+
+    _newReport: function (options) {
+        return {
+            success: true,
+            scan_sys_id: '',
+            scan_number: '',
+            scan_state: '',
+            root_update_set: '',
+            root_update_set_name: '',
+            root_update_set_state: '',
+            target_environment: '',
+            target_environment_name: '',
+            target_environment_type: '',
+            dry_run: options.dry_run === true,
+            capture_allowed: false,
+            started: '',
+            completed: '',
+
+            package: {
+                count: 0,
+                members: [],
+                truncated: false,
+                omitted: [],
+                errors: [],
+                fingerprints_calculated: 0,
+                fingerprints_unverifiable: 0
+            },
+            updates: {
+                count: 0,
+                duplicates: [],
+                skipped: [],
+                truncated: false,
+                errors: []
+            },
+            roots: { count: 0, unresolved: [] },
+            graph: { nodes: 0, edges: 0, truncated: false, counts: {}, truncation: {} },
+            target: {
+                attempted: false,
+                checked: 0,
+                reason: '',
+                contract_warnings: [],
+                status_persisted: false,
+                // Dependencies deliberately not sent, each with its reason.
+                excluded: [],
+                exclusion_index: {},
+                excluded_count: 0
+            },
+
+            decisions: [],
+            manual_review: [],
+            manual_review_occurrences: 0,
+            capture_list: [],
+            counters: {
+                total: 0,
+                already_included: 0,
+                satisfied: 0,
+                capture_required: 0,
+                target_missing: 0,
+                configuration_mismatch: 0,
+                outdated_captured_version: 0,
+                manual_review: 0,
+                unknown: 0,
+                blocked: 0,
+                excluded: 0
+            },
+            summary: {},
+            // Structured analyzer-level truncation entries (see IDGDependencyGraph).
+            truncation_details: [],
+            persisted: { inserted: 0, updated: 0, skipped: 0, errors: 0, truncated: false },
+            analysis_complete: true,
+            readiness: '',
+            warnings: [],
+            errors: []
+        };
+    },
+
+    _countKeys: function (object) {
+        var total = 0;
+        var key;
+
+        for (key in (object || {})) {
+            if (Object.prototype.hasOwnProperty.call(object, key)) {
+                total++;
+            }
+        }
+
+        return total;
+    },
+
+    _truncate: function (value, max) {
+        var text = (value === null || value === undefined) ? '' : String(value);
+
+        return text.length > max ? text.substring(0, max) : text;
+    },
+
+    type: 'IDGScanOrchestrator'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-04 09:12:11</sys_created_on>
+        <sys_id>f1feafcfcdfe47d480a6e1ebca94960a</sys_id>
+        <sys_mod_count>3</sys_mod_count>
+        <sys_name>IDGScanOrchestrator</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_f1feafcfcdfe47d480a6e1ebca94960a</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-25 14:46:50</sys_updated_on>
+    </sys_script_include>
+</record_update>

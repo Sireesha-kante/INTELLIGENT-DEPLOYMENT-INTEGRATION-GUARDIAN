@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_documentation element="package_fingerprint" label="Package Fingerprint" language="en" table="x_2331182_intell_0_finding">
+        <sys_documentation action="INSERT_OR_UPDATE">
+            <element>package_fingerprint</element>
+            <help/>
+            <hint>Fingerprint of the record as captured in the update set payload, from IDGFingerprintService.getPackageFingerprint(). Distinct from source_fingerprint (the record on DEV right now) and target_fingerprint (the record on the target). A package fingerprint that differs from the source fingerprint means the captured payload is stale and must be re-captured.</hint>
+            <label>Package Fingerprint</label>
+            <language>en</language>
+            <name>x_2331182_intell_0_finding</name>
+            <plural>Package Fingerprints</plural>
+            <sys_class_name>sys_documentation</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-12-04 08:15:31</sys_created_on>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>Package Fingerprint</sys_name>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_documentation_x_2331182_intell_0_finding_package_fingerprint_en</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-12-04 08:15:31</sys_updated_on>
+            <url/>
+            <url_target/>
+        </sys_documentation>
+    </sys_documentation>
+</record_update>

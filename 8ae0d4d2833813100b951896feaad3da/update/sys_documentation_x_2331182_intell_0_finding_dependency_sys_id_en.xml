@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update>
+    <sys_documentation element="dependency_sys_id" label="Dependency Sys ID" language="en" table="x_2331182_intell_0_finding">
+        <sys_documentation action="INSERT_OR_UPDATE">
+            <element>dependency_sys_id</element>
+            <help/>
+            <hint>sys_id of the dependency on the source instance.</hint>
+            <label>Dependency Sys ID</label>
+            <language>en</language>
+            <name>x_2331182_intell_0_finding</name>
+            <plural>Dependency Sys IDs</plural>
+            <sys_class_name>sys_documentation</sys_class_name>
+            <sys_created_by>admin</sys_created_by>
+            <sys_created_on>2026-11-28 17:17:02</sys_created_on>
+            <sys_mod_count>0</sys_mod_count>
+            <sys_name>Dependency Sys ID</sys_name>
+            <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+            <sys_policy/>
+            <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+            <sys_update_name>sys_documentation_x_2331182_intell_0_finding_dependency_sys_id_en</sys_update_name>
+            <sys_updated_by>admin</sys_updated_by>
+            <sys_updated_on>2026-11-28 17:17:02</sys_updated_on>
+            <url/>
+            <url_target/>
+        </sys_documentation>
+    </sys_documentation>
+</record_update>

@@ -1,0 +1,1032 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_2331182_intell_0.IDGTableMeta</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Scope-safe table metadata helper: hierarchy via sys_db_object.super_class, columns via sys_dictionary.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>IDGTableMeta</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var IDGTableMeta = Class.create();
+
+/*
+ * IDGTableMeta
+ *
+ * Shared, scope-safe table metadata helper. Every other IDG component asks this
+ * class for hierarchy and column metadata so the metadata logic exists once.
+ *
+ * SCOPE RULES (proven by execution on this instance -- do not change):
+ *  - GlideDBObjectManager is BLOCKED in scoped applications (SecurityException).
+ *  - GlideRecord.getFields() and element.getED() are BLOCKED in scope.
+ *  - GlideTableHierarchy / GlideDigest are NOT native scoped APIs; they only
+ *    appear to work here because of an auto-granted cross-scope privilege and
+ *    they fail on hardened instances.
+ *
+ * Therefore:
+ *  - hierarchy  -> walk sys_db_object.super_class with plain GlideRecord
+ *  - columns    -> read sys_dictionary (name IN hierarchy, element not empty)
+ *
+ * CHUNK C ADDITION -- out-of-box classification now lives here (one
+ * implementation shared by IDGDynamicDependencyScanner and
+ * IDGRelatedConfigAnalyzer):
+ *   isRecordCaptured(gr) / isCapturedInUpdateSet(table, sysId)
+ *   isOutOfBoxRecord(table, sysId|gr) -> {oob, reason, captured, package}
+ *   classifyRecord(table, sysId|gr)   -> {status, reason}
+ *     status: CONFIGURATION | CAPTURED | OUT_OF_BOX | UNCLASSIFIED
+ *   OOB_OMIT_REASON -- the single wording used for an out-of-box omission.
+ *
+ * Contract: no method ever throws. Unknown tables return [] / null / false.
+ * Security or query failures are recorded in this.errors so callers can surface
+ * them instead of silently swallowing them.
+ */
+IDGTableMeta.prototype = {
+
+    initialize: function () {
+        // Depth cap required by design: a corrupt super_class chain must not loop.
+        this.MAX_HIERARCHY_DEPTH = 20;
+        this.MAX_FIELDS = 2000;
+        this.MAX_POLICIES = 300;
+        this.POLICY_TABLE = 'x_2331182_intell_0_policy';
+
+        // Single wording for an out-of-box omission, shared by every caller so
+        // the UI shows one consistent explanation.
+        this.OOB_OMIT_REASON = 'Record belongs to an out-of-box package, is not customised and ' +
+            'is not captured in any update set, so it is expected to already exist on the target.';
+
+        this._hierarchyCache = {};
+        this._fieldCache = {};
+        this._policyCache = {};
+        this._existsCache = {};
+
+        this.errors = [];
+    },
+
+    /*
+     * [table, parent, grandparent, ...]. Empty array when the table is unknown.
+     * Cycle guard (visited set) + depth cap.
+     */
+    getHierarchy: function (table) {
+        var name = this._clean(table);
+
+        if (!name) {
+            return [];
+        }
+
+        if (this._hierarchyCache.hasOwnProperty(name)) {
+            return this._hierarchyCache[name];
+        }
+
+        var list = [];
+        var seen = {};
+        var current = name;
+        var guard = 0;
+
+        try {
+            while (current && !seen[current] && guard < this.MAX_HIERARCHY_DEPTH) {
+                guard++;
+
+                var gr = new GlideRecord('sys_db_object');
+                gr.addQuery('name', current);
+                gr.setLimit(1);
+                gr.query();
+
+                if (!gr.next()) {
+                    break;
+                }
+
+                seen[current] = true;
+                list.push(current);
+
+                var superId = gr.getValue('super_class');
+
+                if (!superId) {
+                    break;
+                }
+
+                var parent = new GlideRecord('sys_db_object');
+
+                if (!parent.get(String(superId))) {
+                    break;
+                }
+
+                current = String(parent.getValue('name') || '');
+            }
+        } catch (ex) {
+            this._error('getHierarchy(' + name + '): ' + this._message(ex));
+        }
+
+        this._hierarchyCache[name] = list;
+        return list;
+    },
+
+    tableExists: function (table) {
+        var name = this._clean(table);
+
+        if (!name) {
+            return false;
+        }
+
+        if (this._existsCache.hasOwnProperty(name)) {
+            return this._existsCache[name];
+        }
+
+        var exists = this.getHierarchy(name).length > 0;
+        this._existsCache[name] = exists;
+
+        return exists;
+    },
+
+    /*
+     * Column metadata for a table and every ancestor, straight from
+     * sys_dictionary. Memoised per instance.
+     *
+     * [{ element, internal_type, reference, unique, display, active, max_length,
+     *    choice, virtual, mandatory, dependent, table, type }]
+     *
+     * `type` is kept as an alias of `internal_type` for readability at call sites.
+     * The hierarchy is walked child -> ancestor so a child definition wins over
+     * an inherited one.
+     */
+    getFields: function (table) {
+        var name = this._clean(table);
+
+        if (!name) {
+            return [];
+        }
+
+        if (this._fieldCache.hasOwnProperty(name)) {
+            return this._fieldCache[name];
+        }
+
+        var hierarchy = this.getHierarchy(name);
+        var fields = [];
+
+        if (!hierarchy.length) {
+            this._fieldCache[name] = fields;
+            return fields;
+        }
+
+        var seen = {};
+
+        try {
+            for (var h = 0; h < hierarchy.length; h++) {
+                var dict = new GlideRecord('sys_dictionary');
+                dict.addQuery('name', hierarchy[h]);
+                dict.addNotNullQuery('element');
+                dict.orderBy('element');
+                dict.setLimit(this.MAX_FIELDS);
+                dict.query();
+
+                while (dict.next()) {
+                    var element = String(dict.getValue('element') || '');
+
+                    if (!element || seen[element]) {
+                        continue;
+                    }
+
+                    seen[element] = true;
+
+                    var internalType = String(dict.getValue('internal_type') || '');
+
+                    fields.push({
+                        element: element,
+                        internal_type: internalType,
+                        type: internalType,
+                        reference: String(dict.getValue('reference') || ''),
+                        unique: dict.getValue('unique') === '1',
+                        active: dict.getValue('active') !== '0',
+                        display: dict.getValue('display') === '1',
+                        choice: String(dict.getValue('choice') || ''),
+                        virtual: dict.getValue('virtual') === '1',
+                        mandatory: dict.getValue('mandatory') === '1',
+                        max_length: String(dict.getValue('max_length') || ''),
+                        dependent: String(dict.getValue('dependent') || ''),
+                        table: String(dict.getValue('name') || '')
+                    });
+                }
+            }
+        } catch (ex) {
+            this._error('getFields(' + name + '): ' + this._message(ex));
+        }
+
+        fields.sort(function (a, b) {
+            if (a.element === b.element) {
+                return 0;
+            }
+
+            return a.element < b.element ? -1 : 1;
+        });
+
+        this._fieldCache[name] = fields;
+        return fields;
+    },
+
+    getFieldMap: function (table) {
+        var fields = this.getFields(table);
+        var map = {};
+
+        for (var i = 0; i < fields.length; i++) {
+            map[fields[i].element] = fields[i];
+        }
+
+        return map;
+    },
+
+    getField: function (table, element) {
+        var wanted = this._clean(element);
+
+        if (!wanted) {
+            return null;
+        }
+
+        var fields = this.getFields(table);
+
+        for (var i = 0; i < fields.length; i++) {
+            if (fields[i].element === wanted) {
+                return fields[i];
+            }
+        }
+
+        return null;
+    },
+
+    /*
+     * Dictionary display column, falling back to a real `name` column when no
+     * dictionary entry carries display=true (common for platform tables).
+     */
+    getDisplayField: function (table) {
+        var fields = this.getFields(table);
+        var hasName = '';
+
+        for (var i = 0; i < fields.length; i++) {
+            if (fields[i].display && fields[i].element !== 'sys_id') {
+                return fields[i].element;
+            }
+
+            if (fields[i].element === 'name') {
+                hasName = 'name';
+            }
+        }
+
+        return hasName;
+    },
+
+    getReferenceFields: function (table) {
+        var fields = this.getFields(table);
+        var out = [];
+
+        for (var i = 0; i < fields.length; i++) {
+            if (fields[i].internal_type === 'reference' && fields[i].reference) {
+                out.push(fields[i]);
+            }
+        }
+
+        return out;
+    },
+
+    /*
+     * Unique + active natural key columns. sys_id is never a natural key.
+     */
+    getUniqueFields: function (table) {
+        var fields = this.getFields(table);
+        var out = [];
+
+        for (var i = 0; i < fields.length; i++) {
+            if (fields[i].unique && fields[i].active && fields[i].element !== 'sys_id') {
+                out.push(fields[i]);
+            }
+        }
+
+        return out;
+    },
+
+    /*
+     * Resolve a REFERENCE FIELD VALUE to a real sys_id.
+     *
+     * Most reference fields store a sys_id, but a number of platform reference
+     * fields store a NATURAL KEY instead. The measured example that motivated
+     * this helper: sys_dictionary.internal_type is a reference to
+     * sys_glide_object whose stored value is the field TYPE NAME ('boolean',
+     * 'GUID'), not a sys_id. A plain GlideRecord.get(value) therefore failed and
+     * every field type was reported as a dangling reference -- 161 of 227
+     * manual-review occurrences in the measured baseline.
+     *
+     * Resolution order (all bounded, all metadata-driven):
+     *   1. 32-char hex value          -> treat as a sys_id
+     *   2. unique + active columns     -> from getUniqueFields()
+     *   3. the dictionary display column
+     *   4. conventional natural keys   -> name, element, value
+     *
+     * -> { found, sys_id, matched_by, ambiguous, message }
+     * Returns found:false rather than guessing, and ambiguous:true when a
+     * natural key matches more than one row, so the caller can raise
+     * MANUAL_REVIEW instead of silently picking one.
+     */
+    resolveReferenceValue: function (table, value) {
+        var output = {
+            found: false,
+            sys_id: '',
+            matched_by: '',
+            ambiguous: false,
+            message: ''
+        };
+
+        var tableName = this._clean(table);
+        var raw = (value === null || value === undefined) ? '' : String(value).trim();
+
+        if (!tableName || !raw) {
+            output.message = 'A table and a reference value are required.';
+            return output;
+        }
+
+        try {
+            var gr = new GlideRecord(tableName);
+
+            if (!gr.isValid()) {
+                output.message = 'Table ' + tableName + ' is not readable in this scope.';
+                return output;
+            }
+
+            // 1. Looks like a sys_id.
+            if (/^[0-9a-f]{32}$/i.test(raw)) {
+                if (gr.get(raw)) {
+                    output.found = true;
+                    output.sys_id = raw;
+                    output.matched_by = 'sys_id';
+                    return output;
+                }
+
+                output.message = 'No ' + tableName + ' record with sys_id ' + raw + '.';
+                return output;
+            }
+
+            // 2/3/4. Natural-key candidates, in order of trustworthiness.
+            var candidates = [];
+            var i;
+
+            var unique = this.getUniqueFields(tableName);
+
+            for (i = 0; i < unique.length; i++) {
+                candidates.push(unique[i].element);
+            }
+
+            var display = this.getDisplayField(tableName);
+
+            if (display && candidates.indexOf(display) === -1) {
+                candidates.push(display);
+            }
+
+            var conventional = ['name', 'element', 'value'];
+
+            for (i = 0; i < conventional.length; i++) {
+                if (candidates.indexOf(conventional[i]) === -1 &&
+                    this.getField(tableName, conventional[i])) {
+                    candidates.push(conventional[i]);
+                }
+            }
+
+            for (i = 0; i < candidates.length; i++) {
+                var probe = new GlideRecord(tableName);
+
+                if (!probe.isValid()) {
+                    continue;
+                }
+
+                probe.addQuery(candidates[i], raw);
+                probe.setLimit(2);
+                probe.query();
+
+                if (!probe.next()) {
+                    continue;
+                }
+
+                var firstId = String(probe.getUniqueValue());
+
+                if (probe.next()) {
+                    output.ambiguous = true;
+                    output.matched_by = candidates[i];
+                    output.message = 'Reference value "' + raw + '" matches more than one ' +
+                        tableName + ' record on ' + candidates[i] + ', so it cannot be ' +
+                        'resolved safely.';
+                    return output;
+                }
+
+                output.found = true;
+                output.sys_id = firstId;
+                output.matched_by = candidates[i];
+                return output;
+            }
+
+            output.message = 'Reference value "' + raw + '" does not match any ' + tableName +
+                ' record by sys_id or by a known natural key (' + candidates.join(', ') + ').';
+
+            return output;
+        } catch (ex) {
+            output.message = 'resolveReferenceValue(' + tableName + '): ' + this._message(ex);
+            this._error(output.message);
+            return output;
+        }
+    },
+
+    /*
+     * Deployable configuration == the table or one of its ancestors IS
+     * sys_metadata. Determined by the hierarchy walk; no name-prefix guessing.
+     */
+    isConfigurationTable: function (table) {
+        var hierarchy = this.getHierarchy(table);
+
+        for (var i = 0; i < hierarchy.length; i++) {
+            if (hierarchy[i] === 'sys_metadata') {
+                return true;
+            }
+        }
+
+        return false;
+    },
+
+    /*
+     * Explicit relationship policies for a parent table (and its ancestors),
+     * ordered by policy_priority. Inactive policies are excluded.
+     */
+    getDependencyPolicies: function (table) {
+        var name = this._clean(table);
+
+        if (!name) {
+            return [];
+        }
+
+        if (this._policyCache.hasOwnProperty(name)) {
+            return this._policyCache[name];
+        }
+
+        var hierarchy = this.getHierarchy(name);
+
+        if (!hierarchy.length) {
+            hierarchy = [name];
+        }
+
+        var policies = [];
+
+        try {
+            var gr = new GlideRecord(this.POLICY_TABLE);
+
+            if (gr.isValid()) {
+                gr.addQuery('parent_table', 'IN', hierarchy.join(','));
+                gr.addQuery('active', true);
+                gr.orderBy('policy_priority');
+                gr.setLimit(this.MAX_POLICIES);
+                gr.query();
+
+                while (gr.next()) {
+                    policies.push({
+                        sys_id: String(gr.getUniqueValue()),
+                        policy_name: String(gr.getValue('policy_name') || ''),
+                        parent_table: String(gr.getValue('parent_table') || ''),
+                        dependency_table: String(gr.getValue('dependency_table') || ''),
+                        discovery_method: String(gr.getValue('discovery_method') || ''),
+                        reference_field: String(gr.getValue('reference_field') || ''),
+                        dependency_category: String(gr.getValue('dependency_category') || ''),
+                        capture_allowed: gr.getValue('capture_allowed') === '1',
+                        required_condition: String(gr.getValue('required_condition') || ''),
+                        policy_priority: parseInt(gr.getValue('policy_priority') || '100', 10)
+                    });
+                }
+            }
+        } catch (ex) {
+            this._error('getDependencyPolicies(' + name + '): ' + this._message(ex));
+        }
+
+        this._policyCache[name] = policies;
+        return policies;
+    },
+
+    /*
+     * Policies that describe child/reverse relationships for a parent table.
+     */
+    getReversePolicies: function (table) {
+        var all = this.getDependencyPolicies(table);
+        var out = [];
+
+        for (var i = 0; i < all.length; i++) {
+            var method = all[i].discovery_method;
+
+            if ((method === 'RELATED_CONFIG' || method === 'REFERENCE' || method === 'SPECIAL_HANDLER') &&
+                all[i].dependency_table) {
+                out.push(all[i]);
+            }
+        }
+
+        return out;
+    },
+
+    /*
+     * `required_condition` is a condition IDENTIFIER resolved server side --
+     * never an encoded query supplied by a user. Unsupported identifiers are
+     * reported (supported:false) instead of being silently treated as true.
+     */
+    evaluatePolicyCondition: function (policy, gr) {
+        var condition = String((policy && policy.required_condition) || '').trim();
+
+        if (!condition || condition === 'always') {
+            return { met: true, supported: true, reason: '' };
+        }
+
+        var parts = condition.split(':');
+        var kind = parts[0];
+
+        if (kind === 'field_not_empty' && parts.length === 2) {
+            return this._fieldCondition(gr, parts[1], null, true);
+        }
+
+        if (kind === 'field_empty' && parts.length === 2) {
+            return this._fieldCondition(gr, parts[1], null, false);
+        }
+
+        if (kind === 'field_equals' && parts.length >= 3) {
+            return this._fieldCondition(gr, parts[1], parts.slice(2).join(':'), null);
+        }
+
+        return {
+            met: false,
+            supported: false,
+            reason: 'Unsupported required_condition identifier: ' + condition
+        };
+    },
+
+    _fieldCondition: function (gr, field, expected, wantNotEmpty) {
+        if (!gr || !gr.isValidField(field)) {
+            return {
+                met: false,
+                supported: true,
+                reason: 'Condition field not present on record: ' + field
+            };
+        }
+
+        var value = gr.getValue(field);
+        value = (value === null || value === undefined) ? '' : String(value);
+
+        if (expected !== null) {
+            return {
+                met: value === expected,
+                supported: true,
+                reason: value === expected ? '' : 'Field ' + field + ' is not "' + expected + '".'
+            };
+        }
+
+        var notEmpty = value !== '';
+
+        return {
+            met: wantNotEmpty ? notEmpty : !notEmpty,
+            supported: true,
+            reason: ''
+        };
+    },
+
+    /*
+     * ---------------------------------------------------------------------
+     * OUT-OF-BOX / CAPTURE CLASSIFICATION (Chunk C -- single implementation)
+     * ---------------------------------------------------------------------
+     * Measured defect: analysing 4 script includes produced 2444 raw manual
+     * review occurrences, dominated by OUT-OF-BOX sys_choice rows reached via
+     * the sys_dictionary -> sys_choice policy. Those rows are not uncertain
+     * dependencies: they are platform records that already exist on the target.
+     *
+     * The test lives HERE so the dynamic scanner and the related-config
+     * analyzer share exactly one implementation (they previously had two).
+     *
+     * classifyRecord() is the canonical ordering, first match wins:
+     *   1. isConfigurationTable(table)            -> CONFIGURATION
+     *   2. record captured in sys_update_xml      -> CAPTURED
+     *   3. isOutOfBoxRecord(table, record).oob    -> OUT_OF_BOX  (omit, with reason)
+     *   4. otherwise                              -> UNCLASSIFIED (TABLE_NOT_CLASSIFIABLE)
+     *
+     * A record owned by an application package (sys_package.sys_class_name ==
+     * 'sys_app', which covers every custom x_* scoped app) is NEVER out of box,
+     * and neither is a record that is captured in any update set. Those keep
+     * flowing through as real dependencies.
+     *
+     * No method here throws. Failures are reported as oob:false with a reason so
+     * the caller degrades to manual review rather than silently omitting.
+     */
+
+    /*
+     * Is this record captured in ANY update set? Bounded (setLimit(1)) match on
+     * sys_update_name, falling back to the '<table>_<sys_id>' convention.
+     */
+    isRecordCaptured: function (gr) {
+        if (!gr) {
+            return false;
+        }
+
+        try {
+            var updateName = '';
+
+            if (gr.isValidField('sys_update_name')) {
+                updateName = String(gr.getValue('sys_update_name') || '');
+            }
+
+            if (!updateName) {
+                updateName = String(gr.getTableName()) + '_' + String(gr.getUniqueValue());
+            }
+
+            var xml = new GlideRecord('sys_update_xml');
+
+            if (!xml.isValid()) {
+                this._error('isRecordCaptured: sys_update_xml is not readable in this scope.');
+                return false;
+            }
+
+            xml.addQuery('name', updateName);
+            xml.setLimit(1);
+            xml.query();
+
+            return xml.hasNext();
+        } catch (ex) {
+            this._error('isRecordCaptured: ' + this._message(ex));
+            return false;
+        }
+    },
+
+    isCapturedInUpdateSet: function (table, sysId) {
+        var gr = this._resolveRecord(table, sysId);
+
+        return gr ? this.isRecordCaptured(gr) : false;
+    },
+
+    /*
+     * isOutOfBoxRecord(table, sysId | GlideRecord)
+     *   -> { oob: boolean, reason: string, captured: boolean, package: string }
+     *
+     * oob === true means: the record belongs to an out-of-box (plugin) package,
+     * is not owned by an application, and is not captured in any update set.
+     */
+    isOutOfBoxRecord: function (table, record) {
+        var result = {
+            oob: false,
+            reason: '',
+            captured: false,
+            'package': ''
+        };
+
+        var gr = this._resolveRecord(table, record);
+
+        if (!gr) {
+            result.reason = 'Record could not be read, so out-of-box ownership could not be ' +
+                'determined.';
+            return result;
+        }
+
+        try {
+            /*
+             * Tables such as sys_choice carry NO ownership column at all (they
+             * have neither sys_package nor sys_scope). Their ownership is
+             * nevertheless knowable: the record annotates another table, and
+             * THAT table's sys_db_object row carries the package. So ownership
+             * is derived from the owning table rather than guessed from a name
+             * prefix.
+             *
+             * Measured example: sys_choice 'task.state' -> task -> package
+             * com.glide.task (sys_plugins) = platform content, while
+             * sys_choice 'x_2331182_intell_0_finding.decision' ->
+             * x_2331182_intell_0_finding -> package x_2331182_intell_0
+             * (sys_app) = application content and therefore a real dependency.
+             */
+            if (!gr.isValidField('sys_package')) {
+
+                // A captured record is a real dependency whatever owns it.
+                if (this.isRecordCaptured(gr)) {
+                    result.captured = true;
+                    result.reason = 'Record is captured in an update set, so it is treated as ' +
+                        'a real dependency.';
+                    return result;
+                }
+
+                var owner = this._ownerTableFor(gr);
+
+                if (!owner) {
+                    result.reason = 'Table has no sys_package column and no owning table could ' +
+                        'be derived, so ownership cannot be determined.';
+                    return result;
+                }
+
+                var ownerOwnership = this._tableOwnership(owner.table);
+
+                result['package'] = ownerOwnership.source;
+                result.owner_table = owner.table;
+                result.owner_field = owner.field;
+
+                if (ownerOwnership.isApp) {
+                    result.app_owned = true;
+                    result.reason = 'Record belongs to ' + owner.table + ', which is owned by ' +
+                        'application package ' + ownerOwnership.source + ', so it is a real ' +
+                        'dependency rather than out-of-box platform content.';
+                    return result;
+                }
+
+                if (ownerOwnership.isPlatform) {
+                    result.oob = true;
+                    result.reason = this.OOB_OMIT_REASON + ' (ownership derived from ' +
+                        owner.table + ', which is ' + (ownerOwnership.isBase ?
+                            'base-system platform content' :
+                            'owned by platform package ' + ownerOwnership.source) + '.)';
+                    return result;
+                }
+
+                result.reason = 'Ownership of the owning table ' + owner.table + ' could not be ' +
+                    'determined, so the record is not assumed to be out-of-box.';
+                return result;
+            }
+
+            var packageId = String(gr.getValue('sys_package') || '');
+
+            if (!packageId || packageId === 'global') {
+                result.reason = 'Record has no application package (global), so it is not ' +
+                    'treated as out-of-box.';
+                return result;
+            }
+
+            var pkg = new GlideRecord('sys_package');
+
+            if (!pkg.isValid() || !pkg.get(packageId)) {
+                result.reason = 'Package record could not be read, so out-of-box ownership ' +
+                    'could not be determined.';
+                return result;
+            }
+
+            var source = String(pkg.getValue('source') || '');
+            result['package'] = source;
+
+            if (!source || source === 'global') {
+                result.reason = 'Package has no source identifier, so the record is not treated ' +
+                    'as out-of-box.';
+                return result;
+            }
+
+            // Ownership is read from sys_package, never from a table/name prefix.
+            // Everything owned by an application (including every custom x_* app)
+            // stays a real dependency.
+            if (pkg.isValidField('sys_class_name') &&
+                String(pkg.getValue('sys_class_name') || '') === 'sys_app') {
+                result.app_owned = true;
+                result.reason = 'Record is owned by application package ' + source +
+                    ', so it is a real dependency rather than out-of-box platform content.';
+                return result;
+            }
+
+            // Customised / captured out-of-box records must still be deployed.
+            if (this.isRecordCaptured(gr)) {
+                result.captured = true;
+                result.reason = 'Record belongs to package ' + source + ' but is captured in an ' +
+                    'update set, so it is treated as a real dependency.';
+                return result;
+            }
+
+            result.oob = true;
+            result.reason = this.OOB_OMIT_REASON;
+
+            return result;
+        } catch (ex) {
+            this._error('isOutOfBoxRecord(' + this._clean(table) + '): ' + this._message(ex));
+            result.reason = 'Out-of-box ownership check failed: ' + this._message(ex);
+            return result;
+        }
+    },
+
+    /*
+     * Canonical classification used by the scanner and the related-config
+     * analyzer before they fall back to MANUAL_REVIEW.
+     * status: CONFIGURATION | CAPTURED | OUT_OF_BOX | UNCLASSIFIED
+     */
+    classifyRecord: function (table, record) {
+        var name = this._clean(table);
+
+        if (this.isConfigurationTable(name)) {
+            return { status: 'CONFIGURATION', reason: name + ' extends sys_metadata.' };
+        }
+
+        var gr = this._resolveRecord(name, record);
+
+        if (gr && this.isRecordCaptured(gr)) {
+            return { status: 'CAPTURED', reason: 'Record is captured in sys_update_xml.' };
+        }
+
+        var oob = this.isOutOfBoxRecord(name, gr || record);
+
+        if (oob.oob) {
+            return { status: 'OUT_OF_BOX', reason: oob.reason };
+        }
+
+        /*
+         * Application-owned content on a table that is not a sys_metadata
+         * descendant (a scoped app's sys_choice rows, for example) is still
+         * real, deployable configuration. Classifying it CONFIGURATION keeps
+         * custom and app-owned records visible as dependencies instead of
+         * burying them in manual review.
+         */
+        if (oob.app_owned === true) {
+            return { status: 'CONFIGURATION', reason: oob.reason };
+        }
+
+        return {
+            status: 'UNCLASSIFIED',
+            reason: 'TABLE_NOT_CLASSIFIABLE: ' + name + ' is not a sys_metadata descendant, the ' +
+                'record is not captured in an update set and it is not out-of-box platform ' +
+                'content; it cannot be classified automatically and needs a human decision.'
+        };
+    },
+
+    /*
+     * Ownership of a TABLE, read from sys_db_object -> sys_package.
+     *   isApp      -> owned by an application (sys_app), including every custom
+     *                 x_* app. Application content is always a real dependency.
+     *   isPlatform -> owned by a non-application package (sys_plugins etc.),
+     *                 i.e. out-of-box platform content.
+     * Never throws; an unknown table simply yields neither flag.
+     */
+    _tableOwnership: function (tableName) {
+
+        var result = { source: '', isApp: false, isPlatform: false, isBase: false };
+        var name = this._clean(tableName);
+
+        if (!name) {
+            return result;
+        }
+
+        try {
+            var dbo = new GlideRecord('sys_db_object');
+            dbo.addQuery('name', name);
+            dbo.setLimit(1);
+            dbo.query();
+
+            if (!dbo.next()) {
+                return result;
+            }
+
+            var packageId = String(dbo.getValue('sys_package') || '');
+            var scope = dbo.isValidField('sys_scope') ?
+                String(dbo.getValue('sys_scope') || '') : '';
+
+            /*
+             * No package record at all. Core platform tables such as
+             * sys_dictionary and sys_choice predate packaging and carry an
+             * empty sys_package, whereas a scoped application's tables ALWAYS
+             * carry sys_package = the application. An unpackaged, globally
+             * scoped table is therefore base-system platform content.
+             *
+             * This cannot swallow a real dependency: records that are actually
+             * being deployed are caught by the update-set capture test, which
+             * runs before any ownership test.
+             */
+            if (!packageId) {
+
+                if (!scope || scope === 'global') {
+                    result.isBase = true;
+                    result.isPlatform = true;
+                    result.source = 'base system';
+                }
+
+                return result;
+            }
+
+            var pkg = new GlideRecord('sys_package');
+
+            if (!pkg.isValid() || !pkg.get(packageId)) {
+                return result;
+            }
+
+            result.source = String(pkg.getValue('source') || '');
+
+            var cls = pkg.isValidField('sys_class_name') ?
+                String(pkg.getValue('sys_class_name') || '') : '';
+
+            result.isApp = cls === 'sys_app';
+            result.isPlatform = result.source !== '' && cls !== 'sys_app';
+
+            return result;
+        } catch (ex) {
+            this._error('_tableOwnership(' + name + '): ' + this._message(ex));
+            return result;
+        }
+    },
+
+    /*
+     * For a record on a table with no ownership column, find the table it
+     * annotates: prefer a column explicitly typed `table_name`, then the
+     * conventional table-pointer column names. A candidate only counts when
+     * its value actually resolves to an existing table, so a plain `name`
+     * string column can never be mistaken for a table pointer.
+     */
+    _ownerTableFor: function (gr) {
+
+        try {
+            var table = String(gr.getTableName());
+            var fields = this.getFields(table);
+            var candidates = [];
+            var i;
+
+            for (i = 0; i < fields.length; i++) {
+                if (String(fields[i].internal_type || '') === 'table_name') {
+                    candidates.push(fields[i].element);
+                }
+            }
+
+            var conventional = ['name', 'table', 'table_name', 'collection'];
+
+            for (i = 0; i < conventional.length; i++) {
+                if (this.getField(table, conventional[i]) &&
+                    candidates.indexOf(conventional[i]) === -1) {
+                    candidates.push(conventional[i]);
+                }
+            }
+
+            for (i = 0; i < candidates.length; i++) {
+
+                var value = String(gr.getValue(candidates[i]) || '');
+
+                if (value && this.tableExists(value)) {
+                    return { table: value, field: candidates[i] };
+                }
+            }
+
+            return null;
+        } catch (ex) {
+            this._error('_ownerTableFor: ' + this._message(ex));
+            return null;
+        }
+    },
+
+    /*
+     * Accepts either a GlideRecord (preferred -- no extra query) or a sys_id.
+     */
+    _resolveRecord: function (table, record) {
+        if (record && typeof record === 'object') {
+            try {
+                if (typeof record.getUniqueValue === 'function') {
+                    return record;
+                }
+            } catch (ignore) {
+                return null;
+            }
+        }
+
+        var name = this._clean(table);
+        var sysId = this._clean(record);
+
+        if (!name || !sysId) {
+            return null;
+        }
+
+        try {
+            var gr = new GlideRecord(name);
+
+            if (!gr.isValid() || !gr.get(sysId)) {
+                return null;
+            }
+
+            return gr;
+        } catch (ex) {
+            this._error('_resolveRecord(' + name + '): ' + this._message(ex));
+            return null;
+        }
+    },
+
+    _clean: function (table) {
+        if (table === null || table === undefined) {
+            return '';
+        }
+
+        return String(table).trim();
+    },
+
+    _error: function (message) {
+        this.errors.push(message);
+        gs.warn('[IDGTableMeta] ' + message);
+    },
+
+    _message: function (ex) {
+        if (!ex) {
+            return 'Unknown error';
+        }
+
+        return String(ex.message || ex);
+    },
+
+    type: 'IDGTableMeta'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-12-02 08:33:30</sys_created_on>
+        <sys_id>012243aed5ed46b3baf89eacc07d81a9</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>IDGTableMeta</sys_name>
+        <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
+        <sys_update_name>sys_script_include_012243aed5ed46b3baf89eacc07d81a9</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-02 08:33:30</sys_updated_on>
+    </sys_script_include>
+</record_update>
