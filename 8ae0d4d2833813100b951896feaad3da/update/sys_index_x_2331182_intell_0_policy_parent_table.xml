@@ -2,7 +2,8 @@
     <sys_index action="INSERT_OR_UPDATE">
         <access_method/>
         <col_name_string>parent_table</col_name_string>
-        <index_col_name element="parent_table" name="x_2331182_intell_0_policy">ca1bf505a3794540ba0fadf0ef1ae989</index_col_name>
+        <index_col_name element="parent_table" name="x_2331182_intell_0_policy">ca1bf505a3794540ba0fadf0ef1ae989<sys_dictionary element="parent_table" name="x_2331182_intell_0_policy">ca1bf505a3794540ba0fadf0ef1ae989</sys_dictionary>
+        </index_col_name>
         <logical_table_name>x_2331182_intell_0_policy</logical_table_name>
         <sys_class_name>sys_index</sys_class_name>
         <sys_created_by>admin</sys_created_by>

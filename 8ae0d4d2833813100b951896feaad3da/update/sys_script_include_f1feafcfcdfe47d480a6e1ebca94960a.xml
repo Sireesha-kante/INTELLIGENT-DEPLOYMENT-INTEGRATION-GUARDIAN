@@ -572,6 +572,8 @@ IDGScanOrchestrator.prototype = {
         report.target.checked = 0;
         report.target.contract_warnings = [];
         report.target.status_persisted = false;
+        report.target.excluded = [];
+        report.target.exclusion_index = {};
 
         if (!targetEnvironment || report.dry_run === true || !this.verificationService) {
             report.target.reason = report.dry_run === true ?
@@ -580,55 +582,34 @@ IDGScanOrchestrator.prototype = {
             return map;
         }
 
-        /*
-         * OUTBOUND ITEM VALIDATION.
-         *
-         * A dependency is only sent for verification when BOTH hold:
-         *   1. its identity status is RESOLVED, and
-         *   2. the identity string is a well-formed canonical logical identity
-         *      (correct table prefix, JSON natural-key object, no raw sys_id).
-         *
-         * Anything else is NOT sent -- an unresolved or malformed identity
-         * cannot be matched on the target. Such a dependency is NEVER dropped:
-         * the exact reason is recorded and indexed so the decision carries it,
-         * and the dependency keeps its own decision from the decision engine.
-         */
         var items = [];
 
-        report.target.excluded = [];
-        report.target.exclusion_index = {};
-
         for (var i = 0; i < nodes.length; i++) {
-
             var node = nodes[i];
             var nodeKey = node.table + '|' + node.sys_id;
-            var status = String(node.identity_status || 'RESOLVED');
-            var reason = '';
+            var identityStatus = String(node.identity_status || 'RESOLVED');
+            var exclusionReason = '';
 
-            if (status !== 'RESOLVED') {
-                reason = 'Identity status is ' + status + ', so the dependency cannot be ' +
-                    'matched reliably on the target and was not sent for verification.';
+            if (identityStatus !== 'RESOLVED') {
+                exclusionReason = 'Identity status is ' + identityStatus +
+                    ', so the dependency cannot be matched reliably on the target.';
             } else {
-                var check = this.identityService.validateIdentity(node.identity, node.table);
-
-                if (!check.valid) {
-                    reason = 'Identity failed outbound validation and was not sent: ' +
-                        check.reason;
+                var validation = this.identityService.validateIdentity(node.identity, node.table);
+                if (!validation || validation.valid !== true) {
+                    exclusionReason = 'Identity failed outbound validation: ' +
+                        (validation && validation.reason ? validation.reason : 'Invalid identity.');
                 }
             }
 
-            if (reason) {
-                if (report.target.excluded.length < 100) {
-                    report.target.excluded.push({
-                        table: node.table,
-                        sys_id: node.sys_id,
-                        identity: node.identity || '',
-                        identity_status: status,
-                        reason: reason
-                    });
-                }
-
-                report.target.exclusion_index[nodeKey] = reason;
+            if (exclusionReason) {
+                report.target.excluded.push({
+                    table: node.table,
+                    sys_id: node.sys_id,
+                    identity: node.identity || '',
+                    identity_status: identityStatus,
+                    reason: exclusionReason
+                });
+                report.target.exclusion_index[nodeKey] = exclusionReason;
                 continue;
             }
 
@@ -638,48 +619,97 @@ IDGScanOrchestrator.prototype = {
         report.target.excluded_count = this._countKeys(report.target.exclusion_index);
 
         if (!items.length) {
-            report.target.reason = 'No dependency had a resolved, well-formed logical identity, ' +
-                'so nothing could be verified against the target. ' +
-                report.target.excluded_count + ' dependency/dependencies were excluded with a ' +
-                'recorded reason.';
+            report.target.reason = 'No dependency had a resolved, valid logical identity. ' +
+                report.target.excluded_count + ' dependency/dependencies were excluded with a recorded reason.';
             return map;
         }
 
         report.target.attempted = true;
-
         var offset = 0;
+        var anyUsableResults = false;
+        var batchFailures = 0;
 
         while (offset < items.length) {
-
             var batch = items.slice(offset, offset + this.VERIFY_BATCH);
             offset += this.VERIFY_BATCH;
 
             try {
-                // verifyReadOnly can never persist environment status.
                 var response = this.verificationService.verifyReadOnly(targetEnvironment, batch);
 
-                if (response && response.contract_warnings) {
-                    report.target.contract_warnings =
-                        report.target.contract_warnings.concat(response.contract_warnings);
+                if (!response) {
+                    batchFailures++;
+                    report.warnings.push('Target verification returned an empty response for a batch of ' +
+                        batch.length + ' item(s).');
+                    continue;
                 }
 
-                if (!response || response.success !== true) {
-                    report.warnings.push('Target verification batch failed: ' +
-                        ((response && response.message) || 'no response') +
-                        '. Those dependencies are reported as UNKNOWN.');
+                if (response.contract_warnings && response.contract_warnings.length) {
+                    report.target.contract_warnings = report.target.contract_warnings.concat(
+                        response.contract_warnings
+                    );
                 }
 
-                var results = (response && response.results) || [];
+                /*
+                 * IMPORTANT FIX:
+                 * verifyReadOnly can return success=false AND a complete results[] array.
+                 * This happens when one item in a batch fails identity/contract validation,
+                 * while other items in that same batch were successfully checked.
+                 * Do NOT discard the valid MISSING/EXISTS results just because the batch
+                 * summary is false. Process every per-item result first, then record the
+                 * batch-level warning. Results that are absent remain UNKNOWN by design.
+                 */
+                if (response.success !== true) {
+                    batchFailures++;
+                    report.warnings.push('Target verification batch reported partial/failure status: ' +
+                        (response.message || 'One or more items could not be verified.') +
+                        '. Returned per-item results were still processed.');
+                }
+
+                var results = Array.isArray(response.results) ? response.results : [];
+
+                if (results.length !== batch.length) {
+                    report.warnings.push('Target verification result count mismatch. Requested ' +
+                        batch.length + ', received ' + results.length +
+                        '. Items without a result remain UNKNOWN.');
+                }
 
                 for (var r = 0; r < results.length; r++) {
-                    map[results[r].identity] = results[r];
+                    var result = results[r];
+                    if (!result || !result.identity) {
+                        report.warnings.push('Target returned a result without an identity at index ' + r + '.');
+                        continue;
+                    }
+
+                    var targetStatus = String(result.status || 'UNKNOWN').toUpperCase();
+                    if (['EXISTS', 'MISSING', 'AMBIGUOUS', 'INVALID', 'UNSUPPORTED',
+                         'ACCESS_DENIED', 'UNKNOWN'].indexOf(targetStatus) === -1) {
+                        targetStatus = 'UNKNOWN';
+                        result.status = 'UNKNOWN';
+                        result.target_message = result.target_message ||
+                            'Target returned an unrecognised verification status.';
+                    }
+
+                    map[String(result.identity)] = result;
                     report.target.checked++;
+                    anyUsableResults = true;
                 }
             } catch (ex) {
-                report.warnings.push('Target verification threw: ' +
-                    (ex && ex.message ? ex.message : ex) +
-                    '. Those dependencies are reported as UNKNOWN.');
+                batchFailures++;
+                var errorMessage = ex && ex.message ? ex.message : String(ex);
+                report.warnings.push('Target verification exception: ' + errorMessage);
+                gs.error('[IDG] Target verification exception: ' + errorMessage);
             }
+        }
+
+        report.target.partial_success = batchFailures > 0 && anyUsableResults;
+        if (report.target.checked === 0) {
+            report.target.reason = 'Target verification was attempted, but no per-item result was received. ' +
+                'Check the environment URL, endpoint path, connection alias, authentication and target API logs.';
+        } else if (batchFailures > 0) {
+            report.target.reason = 'Some target results were received; one or more batches reported errors. ' +
+                'Dependencies without a valid result remain UNKNOWN and require review.';
+        } else {
+            report.target.reason = 'Target verification completed for ' + report.target.checked + ' item(s).';
         }
 
         return map;
@@ -1465,13 +1495,13 @@ IDGScanOrchestrator.prototype = {
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-12-04 09:12:11</sys_created_on>
         <sys_id>f1feafcfcdfe47d480a6e1ebca94960a</sys_id>
-        <sys_mod_count>1</sys_mod_count>
+        <sys_mod_count>3</sys_mod_count>
         <sys_name>IDGScanOrchestrator</sys_name>
         <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
         <sys_policy/>
         <sys_scope display_value="Intelligent Deployment &amp; Integration Guardian">8ae0d4d2833813100b951896feaad3da</sys_scope>
         <sys_update_name>sys_script_include_f1feafcfcdfe47d480a6e1ebca94960a</sys_update_name>
         <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-12-10 16:40:05</sys_updated_on>
+        <sys_updated_on>2026-12-25 14:46:50</sys_updated_on>
     </sys_script_include>
 </record_update>

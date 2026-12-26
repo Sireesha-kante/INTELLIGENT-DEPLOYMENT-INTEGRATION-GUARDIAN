@@ -2,7 +2,8 @@
     <sys_index action="INSERT_OR_UPDATE">
         <access_method/>
         <col_name_string>dependency_identity</col_name_string>
-        <index_col_name element="dependency_identity" name="x_2331182_intell_0_finding">c18b6b808a314e47901f4a1f75c442ea</index_col_name>
+        <index_col_name element="dependency_identity" name="x_2331182_intell_0_finding">c18b6b808a314e47901f4a1f75c442ea<sys_dictionary element="dependency_identity" name="x_2331182_intell_0_finding">c18b6b808a314e47901f4a1f75c442ea</sys_dictionary>
+        </index_col_name>
         <logical_table_name>x_2331182_intell_0_finding</logical_table_name>
         <sys_class_name>sys_index</sys_class_name>
         <sys_created_by>admin</sys_created_by>

@@ -3,6 +3,7 @@
         <choices/>
         <description/>
         <name>chrome_header</name>
+        <order/>
         <page display_value="Intelligent Deployment Guardian">dcb508e0830513500b951896feaad371</page>
         <required_translations>[ ]</required_translations>
         <route/>

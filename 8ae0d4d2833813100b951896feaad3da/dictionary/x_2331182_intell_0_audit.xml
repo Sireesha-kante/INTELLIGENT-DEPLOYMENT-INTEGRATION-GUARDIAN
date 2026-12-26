@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?><database>
+    <element attributes="enforce_dot_walk_cross_scope_access=true" audit="true" db_object_id="1b9ee29e8cfd4ad2b2a1661b5cdbaab9" extends="task" label="IDG Capture Audit" name="x_2331182_intell_0_audit" type="collection">
+        <element attributes="edge_encryption_enabled=true" choice="3" label="Action" max_length="40" name="action" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Ignore" sequence="1" value="ignore"/>
+                <element inactive_on_update="false" label="Manual" sequence="2" value="manual"/>
+                <element inactive_on_update="false" label="Capture" sequence="0" value="capture"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Captured Update XML" max_length="32" name="captured_update_xml" reference="sys_update_xml" reference_cascade_rule="none" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="requested" label="Status" max_length="40" name="status" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Blocked" sequence="3" value="blocked"/>
+                <element inactive_on_update="false" label="Successful" sequence="1" value="successful"/>
+                <element inactive_on_update="false" label="Requested" sequence="0" value="requested"/>
+                <element inactive_on_update="false" label="Failed" sequence="2" value="failed"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Finding" max_length="32" name="finding" reference="x_2331182_intell_0_finding" reference_cascade_rule="none" type="reference"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Scan" max_length="32" name="scan" reference="x_2331182_intell_0_scan" reference_cascade_rule="none" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" label="Details" max_length="8000" name="details" type="multi_two_lines"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Destination Update Set" max_length="32" name="destination_update_set" reference="sys_update_set" reference_cascade_rule="none" type="reference"/>
+        <element hint="Source table and sys_id, for example sys_script_include:a1b2c3..." label="Source Record" max_length="255" name="source_record" type="string"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Requested By" max_length="32" name="requested_by" reference="sys_user" reference_cascade_rule="none" type="reference"/>
+    </element>
+</database>

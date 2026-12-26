@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?><database>
+    <element attributes="enforce_dot_walk_cross_scope_access=true" audit="true" db_object_id="db26cbbd55c040e9a53eb1247447bf92" extends="task" label="IDG Deployment Environment" name="x_2331182_intell_0_env" type="collection">
+        <element label="Instance URL" mandatory="true" max_length="255" name="instance_url" type="url"/>
+        <element display="true" label="Name" mandatory="true" max_length="100" name="name" type="string"/>
+        <element hint="Relative path of the IDG verification Scripted REST API as installed on the TARGET instance, for example /api/1703079/idg_dependency/verify. The numeric segment is the TARGET instance own application namespace, not this instance. There is deliberately NO default: a wrong default silently points at a non-existent resource and the target returns HTTP 400. Must start with a slash and must not contain a scheme, path traversal or whitespace." label="Verify Endpoint Path" max_length="255" name="verify_endpoint_path" type="string"/>
+        <element label="Last Verified" max_length="30" name="last_verified" read_only="true" read_only_option="instance_configured" type="glide_date_time"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="not_tested" label="Integration Status" max_length="40" name="integration_status" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="Connected" sequence="1" value="connected"/>
+                <element inactive_on_update="false" label="Failed" sequence="2" value="failed"/>
+                <element inactive_on_update="false" label="Not Tested" sequence="0" value="not_tested"/>
+            </choice>
+        </element>
+        <element attributes="edge_encryption_enabled=true" label="Capture Allowed" max_length="30" name="capture_allowed" type="boolean"/>
+        <element attributes="edge_encryption_enabled=true,encode_utf8=false" label="Connection Alias" max_length="32" name="connection_alias" reference="sys_alias" reference_cascade_rule="restrict" type="reference"/>
+        <element attributes="edge_encryption_enabled=true" choice="3" default="dev" label="Environment" max_length="40" name="environment" type="choice">
+            <choice>
+                <element inactive_on_update="false" label="DEV" sequence="0" value="dev"/>
+                <element inactive_on_update="false" label="PROD" sequence="3" value="prod"/>
+                <element inactive_on_update="false" label="TEST" sequence="1" value="test"/>
+                <element inactive_on_update="false" label="UAT" sequence="2" value="uat"/>
+            </choice>
+        </element>
+    </element>
+</database>

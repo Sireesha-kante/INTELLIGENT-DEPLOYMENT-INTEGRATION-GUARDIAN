@@ -29,7 +29,7 @@
         <function_field>false</function_field>
         <internal_type display_value="">glide_date_time</internal_type>
         <mandatory>false</mandatory>
-        <max_length/>
+        <max_length>30</max_length>
         <name>x_2331182_intell_0_env</name>
         <next_element/>
         <primary>false</primary>
@@ -48,7 +48,6 @@
         <sys_class_name>sys_dictionary</sys_class_name>
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-11-28 17:17:07</sys_created_on>
-        <sys_id>a285435723c840fd864555a036b6b010</sys_id>
         <sys_name>Last Verified</sys_name>
         <sys_package display_value="Intelligent Deployment &amp; Integration Guardian" source="x_2331182_intell_0">8ae0d4d2833813100b951896feaad3da</sys_package>
         <sys_policy/>
